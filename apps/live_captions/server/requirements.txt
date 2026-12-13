@@ -1,0 +1,2 @@
+# Install NeMo Speech from this checkout first (see apps/live_captions/README.md), then:
+websockets>=14
