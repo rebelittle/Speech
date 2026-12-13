@@ -47,6 +47,25 @@ uv run python stream_wav_client.py conversation.wav --url ws://localhost:8765
 
 Each printed line shows when the caption arrived, measured from the start of playback.
 
+## Build the iPad app
+
+The SwiftUI source is in `ios/LiveCaptions/`. It needs Xcode 26 or newer and targets iPadOS 17 or newer.
+
+1. In Xcode, choose **File > New > Project > iOS App**. Name it `LiveCaptions`, set Interface to SwiftUI, and set
+   the minimum deployment target to iOS 17.
+2. Delete the template's `ContentView.swift` and app file, then drag every `.swift` file from `ios/LiveCaptions/`
+   into the project.
+3. Under the target's **Info** tab, add the keys from `ios/LiveCaptions/Info-additions.plist`: microphone and local
+   network descriptions, and App Transport Security with `NSAllowsLocalNetworking` set to YES.
+4. Run on the iPad, enter the GPU machine's address, and tap **Start**.
+
+Use the GPU machine's local name, such as `gaming-pc.local:8765`, for the server address. App Transport Security
+allows unencrypted connections to `.local` names with `NSAllowsLocalNetworking`; a raw IP address may be blocked.
+
+The screen shows one color-coded box per speaker. The person who spoke last gets a thicker border. Tap a name to
+change "Speaker 1" to a real name; names reset when a new conversation starts, because the server numbers people in
+the order they first speak. The text size buttons go from 20 to 72 points, and the iPad stays awake while listening.
+
 ## Protocol
 
 One WebSocket connection is one conversation. The server runs one conversation at a time.
