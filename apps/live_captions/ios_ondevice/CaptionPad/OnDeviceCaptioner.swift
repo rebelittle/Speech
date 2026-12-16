@@ -18,12 +18,15 @@ final class OnDeviceCaptioner: ObservableObject {
     @Published private(set) var conversation = Conversation()
     /// Words still being recognized; they may change before they are added to the conversation.
     @Published private(set) var liveText = ""
-    @Published private(set) var liveSpeaker = 0
-    /// The person marked as talking now; tap a speaker button to change it.
-    @Published var currentSpeaker = 0 {
-        didSet { timeline.switchSpeaker(to: currentSpeaker, at: microphone.secondsFed) }
-    }
+    @Published private(set) var liveSpeaker: Int?
+    /// The person talking now, from voice recognition or a tap; nil when unknown.
+    @Published private(set) var currentSpeaker: Int?
+    /// True when `currentSpeaker` came from voice recognition rather than a tap.
+    @Published private(set) var detectedByVoice = false
+    /// Problem with the voice model, shown under the status; captions still work without it.
+    @Published private(set) var voiceProblem: String?
 
+    let recognizer: any SpeakerRecognizing
     private var timeline = SpeakerTimeline()
     private let microphone = MicrophoneFeed()
     private var analyzer: SpeechAnalyzer?
@@ -31,8 +34,29 @@ final class OnDeviceCaptioner: ObservableObject {
     private var resultsTask: Task<Void, Never>?
     private var locale: Locale?
 
+    init(recognizer: any SpeakerRecognizing) {
+        self.recognizer = recognizer
+        recognizer.onSpeakerChange = { [weak self] speaker, time in
+            Task { @MainActor in self?.voiceDetected(speaker, at: time) }
+        }
+    }
+
+    /// Marks who is talking from a tap; overrides voice recognition until it detects the next change.
+    func selectSpeaker(_ slot: Int) {
+        timeline.switchSpeaker(to: slot, at: microphone.secondsFed)
+        currentSpeaker = slot
+        detectedByVoice = false
+    }
+
     /// Finds an English model for this iPad and downloads it if needed; needs internet the first time only.
     func prepare() async {
+        Task {
+            do {
+                try await recognizer.prepare()
+            } catch {
+                voiceProblem = "Voice matching is off: \(error.localizedDescription)"
+            }
+        }
         let wanted = Locale.current.language.languageCode == .english ? Locale.current : Locale(identifier: "en-US")
         let found: Locale?
         if SpeechTranscriber.isAvailable {
@@ -79,6 +103,9 @@ final class OnDeviceCaptioner: ObservableObject {
 
             timeline.reset(to: currentSpeaker)
             liveText = ""
+            recognizer.resetLiveState()
+            let recognizer = self.recognizer
+            microphone.onSpeakerAudio = { buffer, time in recognizer.process(buffer, time: time) }
             try await analyzer.start(inputSequence: inputSequence)
             try microphone.start(format: format, into: builder)
             UIApplication.shared.isIdleTimerDisabled = true
@@ -146,6 +173,13 @@ final class OnDeviceCaptioner: ObservableObject {
                 self?.status = .failed("Speech recognition stopped: \(error.localizedDescription)")
             }
         }
+    }
+
+    private func voiceDetected(_ speaker: Int?, at time: Double) {
+        guard status == .listening, let speaker else { return }
+        timeline.switchSpeaker(to: speaker, at: time)
+        currentSpeaker = speaker
+        detectedByVoice = true
     }
 
     private func handle(_ text: String, isFinal: Bool, start: CMTime) {

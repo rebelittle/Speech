@@ -1,18 +1,17 @@
 import SwiftUI
 
-/// High-contrast colors that stay distinct for common kinds of color blindness.
-let speakerColors: [Color] = [
-    Color(red: 0.00, green: 0.45, blue: 0.70),  // blue
-    Color(red: 0.90, green: 0.45, blue: 0.00),  // orange
-    Color(red: 0.55, green: 0.25, blue: 0.65),  // purple
-]
+/// The voice recognizer the app uses; swap in a real one when it is available.
+@MainActor
+private func makeSpeakerRecognizer() -> any SpeakerRecognizing {
+    NoSpeakerRecognizer()
+}
 
 struct ContentView: View {
-    @StateObject private var captioner = OnDeviceCaptioner()
+    @StateObject private var captioner = OnDeviceCaptioner(recognizer: makeSpeakerRecognizer())
+    @StateObject private var roster = SpeakerRoster()
     @AppStorage("captionFontSize") private var fontSize = 36.0
-    @AppStorage("speakerName0") private var name0 = "Speaker 1"
-    @AppStorage("speakerName1") private var name1 = "Speaker 2"
-    @AppStorage("speakerName2") private var name2 = "Speaker 3"
+    @State private var addingSlot: Int?
+    @State private var removingSlot: Int?
     @State private var renamingSpeaker: Int?
     @State private var draftName = ""
     @State private var confirmingClear = false
@@ -25,9 +24,24 @@ struct ContentView: View {
                 liveText: captioner.liveText,
                 liveSpeaker: captioner.liveSpeaker,
                 fontSize: fontSize,
-                name: name(for:)
+                name: roster.name(for:)
             )
             speakerBar
+        }
+        .sheet(item: $addingSlot.asIdentifiable) { item in
+            AddSpeakerView(slot: item.id, recognizer: captioner.recognizer) { speaker in
+                roster.add(speaker)
+            }
+        }
+        .confirmationDialog(
+            "Remove \(roster.name(for: removingSlot ?? 0))?",
+            isPresented: Binding(get: { removingSlot != nil }, set: { if !$0 { removingSlot = nil } }),
+            presenting: removingSlot
+        ) { slot in
+            Button("Remove", role: .destructive) {
+                captioner.recognizer.removeSpeaker(slot)
+                roster.remove(slot: slot)
+            }
         }
         .padding()
         .task { await captioner.prepare() }
@@ -90,59 +104,82 @@ struct ContentView: View {
             case .failed(let reason): return (reason, .red)
             }
         }()
-        return Label(text, systemImage: "circle.fill")
-            .foregroundStyle(color)
-            .lineLimit(2)
-    }
-
-    /// Big buttons for marking who is talking. Tap to switch; press and hold to rename.
-    private var speakerBar: some View {
-        HStack(spacing: 12) {
-            ForEach(0..<speakerColors.count, id: \.self) { speaker in
-                let isCurrent = captioner.currentSpeaker == speaker
-                Button {
-                    captioner.currentSpeaker = speaker
-                } label: {
-                    VStack(spacing: 4) {
-                        Text(name(for: speaker))
-                            .font(.system(size: 30, weight: .bold))
-                        Text(isCurrent ? "Talking now" : "Tap when talking")
-                            .font(.headline)
-                    }
-                    .foregroundStyle(isCurrent ? .white : speakerColors[speaker])
-                    .frame(maxWidth: .infinity, minHeight: 90)
-                    .background(
-                        isCurrent ? speakerColors[speaker] : speakerColors[speaker].opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 18)
-                    )
-                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(speakerColors[speaker], lineWidth: 3))
-                }
-                .contextMenu {
-                    Button("Rename", systemImage: "pencil") { beginRename(speaker) }
-                }
-                .accessibilityHint("Marks \(name(for: speaker)) as the person talking. Press and hold to rename.")
+        return VStack(alignment: .leading, spacing: 2) {
+            Label(text, systemImage: "circle.fill")
+                .foregroundStyle(color)
+                .lineLimit(2)
+            if let problem = captioner.voiceProblem {
+                Text(problem).font(.callout).foregroundStyle(.orange).lineLimit(2)
             }
         }
     }
 
-    private func name(for speaker: Int) -> String {
-        [name0, name1, name2][speaker]
+    /// One button per added person, plus "Add speaker". The person talking is filled in with their color.
+    /// Tap a person to mark them as talking; press and hold to rename or remove.
+    private var speakerBar: some View {
+        HStack(spacing: 12) {
+            ForEach(roster.speakers) { speaker in
+                speakerButton(speaker)
+            }
+            if !roster.isFull {
+                Button {
+                    startAddingSpeaker()
+                } label: {
+                    Label("Add speaker", systemImage: "person.crop.circle.badge.plus")
+                        .font(.system(size: 26, weight: .bold))
+                        .frame(maxWidth: .infinity, minHeight: 90)
+                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 18))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18)
+                                .stroke(Color.secondary, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
+                        )
+                }
+                .disabled(captioner.status == .listening)
+                .accessibilityHint("Type a name, then read a few short phrases so CaptionPad learns this voice.")
+            }
+        }
     }
 
-    private func beginRename(_ speaker: Int) {
-        draftName = name(for: speaker)
-        renamingSpeaker = speaker
+    private func speakerButton(_ speaker: Speaker) -> some View {
+        let isCurrent = captioner.currentSpeaker == speaker.slot
+        let subtitle = isCurrent ? (captioner.detectedByVoice ? "Talking (by voice)" : "Talking now") : "Tap when talking"
+        return Button {
+            captioner.selectSpeaker(speaker.slot)
+        } label: {
+            VStack(spacing: 4) {
+                Text(speaker.name).font(.system(size: 30, weight: .bold)).lineLimit(1)
+                Text(subtitle).font(.headline)
+            }
+            .foregroundStyle(isCurrent ? .white : speaker.color)
+            .frame(maxWidth: .infinity, minHeight: 90)
+            .background(
+                isCurrent ? speaker.color : speaker.color.opacity(0.12),
+                in: RoundedRectangle(cornerRadius: 18)
+            )
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(speaker.color, lineWidth: 3))
+            .animation(.easeInOut(duration: 0.2), value: isCurrent)
+        }
+        .contextMenu {
+            Button("Rename", systemImage: "pencil") { beginRename(speaker.slot) }
+            Button("Remove", systemImage: "trash", role: .destructive) { removingSlot = speaker.slot }
+        }
+        .accessibilityHint("Marks \(speaker.name) as the person talking. Press and hold to rename or remove.")
+    }
+
+    private func startAddingSpeaker() {
+        guard let slot = roster.nextFreeSlot else { return }
+        addingSlot = slot
+    }
+
+    private func beginRename(_ slot: Int) {
+        draftName = roster.name(for: slot)
+        renamingSpeaker = slot
     }
 
     private func saveName() {
-        guard let speaker = renamingSpeaker else { return }
+        guard let slot = renamingSpeaker else { return }
         let trimmed = draftName.trimmingCharacters(in: .whitespaces)
-        let name = trimmed.isEmpty ? "Speaker \(speaker + 1)" : trimmed
-        switch speaker {
-        case 0: name0 = name
-        case 1: name1 = name
-        default: name2 = name
-        }
+        roster.rename(slot: slot, to: trimmed.isEmpty ? "Speaker \(slot + 1)" : trimmed)
     }
 
     private var isRenaming: Binding<Bool> {
@@ -157,7 +194,7 @@ struct ContentView: View {
 struct TranscriptView: View {
     let utterances: [Utterance]
     let liveText: String
-    let liveSpeaker: Int
+    let liveSpeaker: Int?
     let fontSize: Double
     let name: (Int) -> String
 
@@ -185,10 +222,10 @@ struct TranscriptView: View {
         }
     }
 
-    private func bubble(speaker: Int, text: String, isLive: Bool) -> some View {
-        let color = speakerColors[speaker % speakerColors.count]
+    private func bubble(speaker: Int?, text: String, isLive: Bool) -> some View {
+        let color = speaker.map { speakerColors[$0 % speakerColors.count] } ?? Color.gray
         return VStack(alignment: .leading, spacing: 6) {
-            Text(name(speaker))
+            Text(speaker.map(name) ?? "Someone")
                 .font(.system(size: fontSize * 0.6, weight: .bold))
                 .foregroundStyle(color)
             Text(text)
@@ -203,5 +240,19 @@ struct TranscriptView: View {
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
         withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+    }
+}
+
+/// Lets an optional slot number drive `.sheet(item:)`.
+struct SlotItem: Identifiable {
+    let id: Int
+}
+
+extension Binding where Value == Int? {
+    var asIdentifiable: Binding<SlotItem?> {
+        Binding<SlotItem?>(
+            get: { wrappedValue.map(SlotItem.init(id:)) },
+            set: { wrappedValue = $0?.id }
+        )
     }
 }

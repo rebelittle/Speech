@@ -7,8 +7,12 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let lock = NSLock()
     private var converter: AVAudioConverter?
+    private var speakerConverter: AVAudioConverter?
     private var targetFormat: AVAudioFormat?
     private var framesFed: Int64 = 0
+
+    /// Receives the same audio as 16 kHz mono Float32, with its start time in seconds, on the audio thread.
+    var onSpeakerAudio: (@Sendable (AVAudioPCMBuffer, Double) -> Void)?
 
     /// Seconds of audio sent to the speech model since `start`; result times use the same clock.
     var secondsFed: Double {
@@ -24,16 +28,24 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
         guard let converter = AVAudioConverter(from: inputFormat, to: format) else {
             throw MicrophoneError.unsupportedFormat
         }
+        let speakerConverter = AVAudioConverter(from: inputFormat, to: speakerAudioFormat)
         lock.withLock {
             self.converter = converter
+            self.speakerConverter = speakerConverter
             self.targetFormat = format
             self.framesFed = 0
         }
 
         input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
             guard let self, let converted = self.convert(buffer) else { return }
+            let startTime = self.secondsFed
             self.lock.withLock { self.framesFed += Int64(converted.frameLength) }
             builder.yield(AnalyzerInput(buffer: converted))
+            if let onSpeakerAudio = self.onSpeakerAudio,
+                let speakerBuffer = convertToSpeakerFormat(buffer, converter: self.lock.withLock({ self.speakerConverter }))
+            {
+                onSpeakerAudio(speakerBuffer, startTime)
+            }
         }
         engine.prepare()
         try engine.start()
