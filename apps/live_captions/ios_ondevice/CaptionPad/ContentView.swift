@@ -119,8 +119,8 @@ struct ContentView: View {
         .onTapGesture(count: 3) { showingScores.toggle() }
     }
 
-    /// One button per added person, plus "Add speaker". The person talking is filled in with their color.
-    /// Tap a person to mark them as talking; press and hold to rename or remove.
+    /// One box per added person, plus "Add speaker". The person talking fills in with their color automatically.
+    /// Press and hold a person to rename or remove them.
     /// Voice model progress or problems; nil once voice matching is ready.
     private var voiceStatus: String? {
         if let problem = captioner.voiceProblem { return problem }
@@ -163,34 +163,37 @@ struct ContentView: View {
         }
     }
 
+    /// Shows one person; it fills in with their color automatically while the app hears their voice.
     private func speakerButton(_ speaker: Speaker) -> some View {
         let isCurrent = captioner.currentSpeaker == speaker.slot
         let isLearning = captioner.recognizer.weaklyEnrolledSpeakers.contains(speaker.slot)
-        let subtitle =
-            isCurrent
-            ? (captioner.detectedByVoice ? "Talking (by voice)" : "Talking now")
-            : (isLearning ? "Still learning voice" : "Tap when talking")
-        return Button {
-            captioner.selectSpeaker(speaker.slot)
-        } label: {
-            VStack(spacing: 4) {
-                Text(speaker.name).font(.system(size: 30, weight: .bold)).lineLimit(1)
-                Text(subtitle).font(.headline)
-            }
-            .foregroundStyle(isCurrent ? .white : speaker.color)
-            .frame(maxWidth: .infinity, minHeight: 90)
-            .background(
-                isCurrent ? speaker.color : speaker.color.opacity(0.12),
-                in: RoundedRectangle(cornerRadius: 18)
-            )
-            .overlay(RoundedRectangle(cornerRadius: 18).stroke(speaker.color, lineWidth: 3))
-            .animation(.easeInOut(duration: 0.2), value: isCurrent)
+        let subtitle = isCurrent ? "Talking" : (isLearning ? "Still learning voice" : " ")
+        return VStack(spacing: 4) {
+            Text(speaker.name).font(.system(size: 30, weight: .bold)).lineLimit(1)
+            Text(subtitle).font(.headline)
         }
+        .foregroundStyle(isCurrent ? .white : speaker.color)
+        .frame(maxWidth: .infinity, minHeight: 90)
+        .background(
+            isCurrent ? speaker.color : speaker.color.opacity(0.12),
+            in: RoundedRectangle(cornerRadius: 18)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(speaker.color, lineWidth: isCurrent ? 6 : 3))
+        .scaleEffect(isCurrent ? 1.04 : 1)
+        .animation(.easeInOut(duration: 0.2), value: isCurrent)
+        .contentShape(RoundedRectangle(cornerRadius: 18))
         .contextMenu {
+            if captioner.status == .listening {
+                Button("\(speaker.name) is talking now", systemImage: "waveform") {
+                    captioner.correctSpeaker(speaker.slot)
+                }
+            }
             Button("Rename", systemImage: "pencil") { beginRename(speaker.slot) }
             Button("Remove", systemImage: "trash", role: .destructive) { removingSlot = speaker.slot }
         }
-        .accessibilityHint("Marks \(speaker.name) as the person talking. Press and hold to rename or remove.")
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .accessibilityHint("Lights up when \(speaker.name) is talking. Press and hold to rename or remove.")
     }
 
     private func startAddingSpeaker() {

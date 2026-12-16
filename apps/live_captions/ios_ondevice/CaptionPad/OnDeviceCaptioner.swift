@@ -19,9 +19,9 @@ final class OnDeviceCaptioner: ObservableObject {
     /// Words still being recognized; they may change before they are added to the conversation.
     @Published private(set) var liveText = ""
     @Published private(set) var liveSpeaker: Int?
-    /// The person talking now, from voice recognition or a tap; nil when unknown.
+    /// The person talking now, from voice recognition; nil when unknown.
     @Published private(set) var currentSpeaker: Int?
-    /// True when `currentSpeaker` came from voice recognition rather than a tap.
+    /// True when `currentSpeaker` came from voice recognition rather than a manual correction.
     @Published private(set) var detectedByVoice = false
     /// Problem with the voice model, shown under the status; captions still work without it.
     @Published private(set) var voiceProblem: String?
@@ -50,8 +50,8 @@ final class OnDeviceCaptioner: ObservableObject {
         }
     }
 
-    /// Marks who is talking from a tap. While listening, it also teaches the app that person's voice.
-    func selectSpeaker(_ slot: Int) {
+    /// Corrects who is talking from the press-and-hold menu, and teaches the app that person's voice.
+    func correctSpeaker(_ slot: Int) {
         let now = microphone.secondsFed
         if status == .listening {
             recognizer.confirmSpeaker(slot, at: now)

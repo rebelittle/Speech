@@ -35,9 +35,10 @@ The microphone and speech recognition descriptions are already set in the projec
   voice model, so keep Wi-Fi on until the status line stops saying "Downloading the voice model".
 - **Start / Stop** begins and ends listening. The screen stays awake while listening.
 - **Speaker colors** switch on their own when the app recognizes who is talking, about a second after they start.
-  Voices that match nobody added appear in grey as "Someone".
-- **Tap a speaker** to correct the color; while listening, the tap also teaches the app that person's voice.
-  "Still learning voice" under a name means a few corrections will help. Press and hold a button to rename or remove.
+  Voices that match nobody added appear in grey as "Someone". "Still learning voice" under a name means the app
+  heard less clear speech when that person was added.
+- **Press and hold a person** to rename or remove them. While listening, the same menu has "<name> is talking now"
+  to fix a wrong color; it also teaches the app that voice.
 - **Text size buttons** go from 24 to 80 points. **Clear** erases the conversation after you confirm.
 - **Tuning view:** triple-tap the status line to show how closely each person matches the current voice (higher is
   closer). See `VOICE_RECOGNITION.md` for what the numbers mean.

@@ -134,7 +134,7 @@ struct AddSpeakerView: View {
             Image(systemName: "checkmark.circle.fill").font(.system(size: 80)).foregroundStyle(color)
             Text("\(displayName) is added").font(.largeTitle.bold())
             if recognizer.weaklyEnrolledSpeakers.contains(slot) {
-                Text("The app will keep learning this voice. If the color is wrong, tap \(displayName)'s button while they talk.")
+                Text("The app will keep learning this voice during conversations.")
                     .font(.title3)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
