@@ -37,7 +37,7 @@ final class OnDeviceCaptioner: ObservableObject {
     init(recognizer: any SpeakerRecognizing) {
         self.recognizer = recognizer
         recognizer.onSpeakerChange = { [weak self] speaker, time in
-            Task { @MainActor in self?.voiceDetected(speaker, at: time) }
+            Task { @MainActor [weak self] in self?.voiceDetected(speaker, at: time) }
         }
     }
 

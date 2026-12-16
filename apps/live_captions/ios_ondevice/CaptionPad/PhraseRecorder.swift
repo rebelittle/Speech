@@ -18,6 +18,10 @@ nonisolated final class PhraseRecorder: @unchecked Sendable {
 
         let input = engine.inputNode
         let inputFormat = input.outputFormat(forBus: 0)
+        // A device with no microphone reports an empty format, and tapping it would crash.
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            throw RecorderError.noMicrophone
+        }
         guard let converter = AVAudioConverter(from: inputFormat, to: speakerAudioFormat),
             let buffer = AVAudioPCMBuffer(
                 pcmFormat: speakerAudioFormat,
@@ -70,7 +74,13 @@ nonisolated final class PhraseRecorder: @unchecked Sendable {
 
     enum RecorderError: LocalizedError {
         case unsupportedFormat
-        var errorDescription: String? { "This iPad's microphone format is not supported." }
+        case noMicrophone
+        var errorDescription: String? {
+            switch self {
+            case .unsupportedFormat: "This iPad's microphone format is not supported."
+            case .noMicrophone: "No microphone was found."
+            }
+        }
     }
 }
 

@@ -25,6 +25,10 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
     func start(format: AVAudioFormat, into builder: AsyncStream<AnalyzerInput>.Continuation) throws {
         let input = engine.inputNode
         let inputFormat = input.outputFormat(forBus: 0)
+        // A device with no microphone reports an empty format, and tapping it would crash.
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            throw MicrophoneError.noMicrophone
+        }
         guard let converter = AVAudioConverter(from: inputFormat, to: format) else {
             throw MicrophoneError.unsupportedFormat
         }
@@ -80,6 +84,12 @@ nonisolated final class MicrophoneFeed: @unchecked Sendable {
 
     enum MicrophoneError: LocalizedError {
         case unsupportedFormat
-        var errorDescription: String? { "This iPad's microphone format is not supported." }
+        case noMicrophone
+        var errorDescription: String? {
+            switch self {
+            case .unsupportedFormat: "This iPad's microphone format is not supported."
+            case .noMicrophone: "No microphone was found."
+            }
+        }
     }
 }
