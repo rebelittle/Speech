@@ -1,13 +1,7 @@
 import SwiftUI
 
-/// The voice recognizer that tells added people apart while captioning.
-@MainActor
-private func makeSpeakerRecognizer() -> any SpeakerRecognizing {
-    VoiceSpeakerRecognizer()
-}
-
 struct ContentView: View {
-    @StateObject private var captioner = OnDeviceCaptioner(recognizer: makeSpeakerRecognizer())
+    @StateObject private var captioner = OnDeviceCaptioner(recognizer: VoiceSpeakerRecognizer())
     @StateObject private var roster = SpeakerRoster()
     @AppStorage("captionFontSize") private var fontSize = 36.0
     @State private var addingSlot: Int?
@@ -15,6 +9,8 @@ struct ContentView: View {
     @State private var renamingSpeaker: Int?
     @State private var draftName = ""
     @State private var confirmingClear = false
+    /// Hidden tuning view with live voice-match scores; triple-tap the status line to toggle it.
+    @State private var showingScores = false
 
     var body: some View {
         VStack(spacing: 12) {
@@ -29,7 +25,11 @@ struct ContentView: View {
             speakerBar
         }
         .sheet(item: $addingSlot.asIdentifiable) { item in
-            AddSpeakerView(slot: item.id, recognizer: captioner.recognizer) { speaker in
+            AddSpeakerView(
+                slot: item.id,
+                recognizer: captioner.recognizer,
+                voiceModelState: captioner.voiceModelState
+            ) { speaker in
                 roster.add(speaker)
             }
         }
@@ -108,14 +108,37 @@ struct ContentView: View {
             Label(text, systemImage: "circle.fill")
                 .foregroundStyle(color)
                 .lineLimit(2)
-            if let problem = captioner.voiceProblem {
-                Text(problem).font(.callout).foregroundStyle(.orange).lineLimit(2)
+            if let voiceStatus {
+                Text(voiceStatus).font(.callout).foregroundStyle(.orange).lineLimit(2)
+            }
+            if showingScores {
+                Text(scoresText).font(.callout.monospaced()).foregroundStyle(.secondary)
             }
         }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 3) { showingScores.toggle() }
     }
 
     /// One button per added person, plus "Add speaker". The person talking is filled in with their color.
     /// Tap a person to mark them as talking; press and hold to rename or remove.
+    /// Voice model progress or problems; nil once voice matching is ready.
+    private var voiceStatus: String? {
+        if let problem = captioner.voiceProblem { return problem }
+        switch captioner.voiceModelState {
+        case .loading: return "Downloading the voice model. Keep Wi-Fi on…"
+        case .failed(let reason): return "Voice matching is off: \(reason)"
+        case .notLoaded, .ready: return nil
+        }
+    }
+
+    private var scoresText: String {
+        let parts = roster.speakers.map { speaker in
+            let score = captioner.voiceScores[speaker.slot].map { String(format: "%.2f", $0) } ?? "–"
+            return "\(speaker.name) \(score)"
+        }
+        return parts.isEmpty ? "No voice scores yet" : "Voice match: " + parts.joined(separator: "   ")
+    }
+
     private var speakerBar: some View {
         HStack(spacing: 12) {
             ForEach(roster.speakers) { speaker in
@@ -142,7 +165,11 @@ struct ContentView: View {
 
     private func speakerButton(_ speaker: Speaker) -> some View {
         let isCurrent = captioner.currentSpeaker == speaker.slot
-        let subtitle = isCurrent ? (captioner.detectedByVoice ? "Talking (by voice)" : "Talking now") : "Tap when talking"
+        let isLearning = captioner.recognizer.weaklyEnrolledSpeakers.contains(speaker.slot)
+        let subtitle =
+            isCurrent
+            ? (captioner.detectedByVoice ? "Talking (by voice)" : "Talking now")
+            : (isLearning ? "Still learning voice" : "Tap when talking")
         return Button {
             captioner.selectSpeaker(speaker.slot)
         } label: {

@@ -30,11 +30,17 @@ The microphone and speech recognition descriptions are already set in the projec
 
 ## Using it
 
+- **Add speaker** (up to 4 people): type the person's name, then they read three short phrases aloud. After each
+  phrase the app says "Got it" or asks them to move closer or read the whole phrase. The first launch downloads the
+  voice model, so keep Wi-Fi on until the status line stops saying "Downloading the voice model".
 - **Start / Stop** begins and ends listening. The screen stays awake while listening.
-- **Speaker buttons** at the bottom: tap the person who is talking. Press and hold a button to rename it, for example
-  to "Dad". Names are remembered between conversations.
-- **Text size buttons** go from 24 to 80 points.
-- **Clear** erases the conversation after you confirm.
+- **Speaker colors** switch on their own when the app recognizes who is talking, about a second after they start.
+  Voices that match nobody added appear in grey as "Someone".
+- **Tap a speaker** to correct the color; while listening, the tap also teaches the app that person's voice.
+  "Still learning voice" under a name means a few corrections will help. Press and hold a button to rename or remove.
+- **Text size buttons** go from 24 to 80 points. **Clear** erases the conversation after you confirm.
+- **Tuning view:** triple-tap the status line to show how closely each person matches the current voice (higher is
+  closer). See `VOICE_RECOGNITION.md` for what the numbers mean.
 
-Words still being recognized appear faded and may change. Each finished sentence goes to the person who was marked
-as talking when it started, so tap the button just before or as someone begins speaking.
+Words still being recognized appear faded and may change. Each finished sentence goes to the person talking when it
+started.

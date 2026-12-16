@@ -15,7 +15,8 @@ private let secondsPerPhrase = 4.0
 /// Adds one person: they type their name, then read short phrases aloud.
 struct AddSpeakerView: View {
     let slot: Int
-    let recognizer: any SpeakerRecognizing
+    let recognizer: VoiceSpeakerRecognizer
+    let voiceModelState: VoiceSpeakerRecognizer.ModelState
     let onFinished: (Speaker) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -33,6 +34,8 @@ struct AddSpeakerView: View {
     @State private var progress = 0.0
     @State private var level: Float = 0
     @State private var message: String?
+    /// Short confirmation after a good phrase, such as "Got it".
+    @State private var praise: String?
     @State private var recorder = PhraseRecorder()
     @FocusState private var nameFocused: Bool
 
@@ -44,11 +47,20 @@ struct AddSpeakerView: View {
                 switch step {
                 case .name: nameStep
                 case .phrase(let index): phraseStep(index)
-                case .finishing: ProgressView("Learning \(displayName)'s voice…").font(.title)
+                case .finishing:
+                    ProgressView(
+                        voiceModelState == .loading
+                            ? "Downloading the voice model. Keep Wi-Fi on…"
+                            : "Learning \(displayName)'s voice…"
+                    )
+                    .font(.title)
                 case .done: doneStep
                 }
+                if let praise {
+                    Label(praise, systemImage: "checkmark.circle.fill").font(.title2.bold()).foregroundStyle(.green)
+                }
                 if let message {
-                    Text(message).font(.title3).foregroundStyle(.red).multilineTextAlignment(.center)
+                    Text(message).font(.title2).foregroundStyle(.orange).multilineTextAlignment(.center)
                 }
                 Spacer()
             }
@@ -121,6 +133,12 @@ struct AddSpeakerView: View {
         VStack(spacing: 24) {
             Image(systemName: "checkmark.circle.fill").font(.system(size: 80)).foregroundStyle(color)
             Text("\(displayName) is added").font(.largeTitle.bold())
+            if recognizer.weaklyEnrolledSpeakers.contains(slot) {
+                Text("The app will keep learning this voice. If the color is wrong, tap \(displayName)'s button while they talk.")
+                    .font(.title3)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+            }
             Button("Done") { dismiss() }
                 .font(.title.bold())
                 .buttonStyle(.borderedProminent)
@@ -135,6 +153,7 @@ struct AddSpeakerView: View {
 
     private func recordPhrase(_ index: Int) async {
         message = nil
+        praise = nil
         guard await AVAudioApplication.requestRecordPermission() else {
             message = "Allow microphone access in Settings > Privacy & Security > Microphone."
             return
@@ -159,7 +178,18 @@ struct AddSpeakerView: View {
             return
         }
         do {
-            try recognizer.addEnrollmentAudio(audio, speaker: slot)
+            let quality = try recognizer.phraseQuality(audio)
+            switch quality.verdict {
+            case .tooQuiet:
+                message = "That was too quiet. Move closer to the iPad or speak up, then read it again."
+                return
+            case .tooShort:
+                message = "That was too short. Please read the whole phrase."
+                return
+            case .good:
+                try recognizer.addEnrollmentAudio(audio, speaker: slot)
+                praise = "Got it"
+            }
         } catch {
             message = "\(error.localizedDescription) Please read it again."
             return
@@ -172,6 +202,7 @@ struct AddSpeakerView: View {
     }
 
     private func finish(lastIndex: Int) async {
+        praise = nil
         step = .finishing
         do {
             try await recognizer.finishEnrollment(speaker: slot)

@@ -13,7 +13,7 @@ nonisolated final class PhraseRecorder: @unchecked Sendable {
 
     func start(maxSeconds: Double) throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement)
+        try session.setCategory(.record, mode: .default)
         try session.setActive(true)
 
         let input = engine.inputNode

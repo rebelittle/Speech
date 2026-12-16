@@ -25,8 +25,11 @@ final class OnDeviceCaptioner: ObservableObject {
     @Published private(set) var detectedByVoice = false
     /// Problem with the voice model, shown under the status; captions still work without it.
     @Published private(set) var voiceProblem: String?
+    @Published private(set) var voiceModelState: VoiceSpeakerRecognizer.ModelState = .notLoaded
+    /// Latest similarity of each added person to the current voice, for the hidden tuning view.
+    @Published private(set) var voiceScores: [Int: Float] = [:]
 
-    let recognizer: any SpeakerRecognizing
+    let recognizer: VoiceSpeakerRecognizer
     private var timeline = SpeakerTimeline()
     private let microphone = MicrophoneFeed()
     private var analyzer: SpeechAnalyzer?
@@ -34,16 +37,26 @@ final class OnDeviceCaptioner: ObservableObject {
     private var resultsTask: Task<Void, Never>?
     private var locale: Locale?
 
-    init(recognizer: any SpeakerRecognizing) {
+    init(recognizer: VoiceSpeakerRecognizer) {
         self.recognizer = recognizer
         recognizer.onSpeakerChange = { [weak self] speaker, time in
             Task { @MainActor [weak self] in self?.voiceDetected(speaker, at: time) }
         }
+        recognizer.onModelStateChange = { [weak self] state in
+            Task { @MainActor [weak self] in self?.voiceModelState = state }
+        }
+        recognizer.onScores = { [weak self] scores, _ in
+            Task { @MainActor [weak self] in self?.voiceScores = scores }
+        }
     }
 
-    /// Marks who is talking from a tap; overrides voice recognition until it detects the next change.
+    /// Marks who is talking from a tap. While listening, it also teaches the app that person's voice.
     func selectSpeaker(_ slot: Int) {
-        timeline.switchSpeaker(to: slot, at: microphone.secondsFed)
+        let now = microphone.secondsFed
+        if status == .listening {
+            recognizer.confirmSpeaker(slot, at: now)
+        }
+        timeline.switchSpeaker(to: slot, at: now)
         currentSpeaker = slot
         detectedByVoice = false
     }
@@ -88,7 +101,7 @@ final class OnDeviceCaptioner: ObservableObject {
         }
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement)
+            try session.setCategory(.record, mode: .default)
             try session.setActive(true)
 
             let modules = makeModules(locale)
