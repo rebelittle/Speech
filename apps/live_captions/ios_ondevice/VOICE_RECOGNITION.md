@@ -1,0 +1,87 @@
+# Voice recognition in CaptionPad
+
+CaptionPad can tell up to four enrolled people apart by voice and switch the caption color automatically. Everything
+runs on the iPad; no audio or voiceprint leaves the device.
+
+## How it works
+
+- **Enrolling.** Each person says three short phrases (about 4 seconds each). Pauses are trimmed, each phrase becomes a
+  voice embedding, a phrase that does not sound like the others is dropped, and the rest are averaged into one
+  voiceprint. At least two clear phrases are needed; otherwise the app asks for one more.
+- **Listening.** Every half second, the last two seconds of audio are compared with the voiceprints. Windows with
+  under 0.8 seconds of speech are skipped, so pauses keep the current person. The color changes only after the same
+  person wins two windows in a row, so a cough or a single unclear word does not flip it. Speech that matches nobody
+  for three windows in a row sets the speaker to unknown.
+- **Timing.** A switch is reported roughly one second after the new person starts and is dated back to when they
+  started, so the sentence still lands in the right color. Tapping a speaker button still overrides it.
+- **Saving.** Voiceprints are saved in the app's private storage and survive restarts. Removing a speaker deletes
+  theirs.
+
+## Model choice
+
+The embeddings come from the WeSpeaker ResNet34 model (trained on VoxCeleb, released through pyannote under
+CC-BY-4.0), converted to Core ML by [FluidAudio](https://github.com/FluidInference/FluidAudio) (Apache 2.0, Swift
+package, version 0.18.7 or newer). FluidAudio downloads the model from Hugging Face the first time the app opens, so
+that launch needs Wi-Fi, like the speech model.
+
+NVIDIA's TitaNet speaker model from this repository was considered first. The repository has no Core ML export, so it
+would need a custom conversion plus a hand-written audio front end in Swift, which could not be verified here. The
+embedding model sits behind the `SpeakerEmbedding` protocol in `SpeakerEmbedder.swift`, so TitaNet can replace it
+later. Changing the model invalidates saved voiceprints, and everyone enrolls again.
+
+**Credit required:** the app's About or Settings screen should credit "WeSpeaker speaker embedding model (CC-BY-4.0)"
+before App Store release.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `CaptionPad/VoiceSpeakerRecognizer.swift` | Implements `SpeakerRecognizing`: enrollment, live matching, saving. |
+| `CaptionPad/SpeakerMatcher.swift` | Matching rules and speech detection; no model needed, unit tested. |
+| `CaptionPad/SpeakerEmbedder.swift` | Wraps FluidAudio's Core ML voice model. |
+| `CaptionPad/SpeakerProfileStore.swift` | Saves voiceprints on the iPad. |
+| `Package.swift`, `Tests/` | Unit tests for the matching rules. |
+
+## Test it in stages
+
+### Stage 1: unit tests on the Mac (2 minutes)
+
+In Terminal, from `apps/live_captions/ios_ondevice/`:
+
+```bash
+swift test
+```
+
+All 10 tests in `SpeakerMatcherTests` should pass. They check matching, ambiguity rejection, the two-window switch
+rule, silence handling, enrollment outlier removal, and speech detection.
+
+### Stage 2: build in Xcode (5 minutes)
+
+1. Open `CaptionPad.xcodeproj`. Xcode fetches the FluidAudio package; wait for "Resolve Package Graph" to finish.
+2. Pick **My Mac (Designed for iPad)** or an iPad simulator and press **Product > Build** (Cmd+B). It should build
+   with no errors.
+3. Run it. The first launch downloads the voice model (needs internet). Add a speaker using the Mac microphone and
+   check that enrollment finishes. A failed enrollment should show "That was hard to hear clearly…".
+
+### Stage 3: on the iPad, two people (15 minutes)
+
+1. Install on the iPad as in `README.md`, then open the app once on Wi-Fi and wait until it says it is ready.
+2. Add two speakers with clearly different voices. Each person holds the iPad at normal talking distance and says the
+   three phrases in a quiet room.
+3. Press **Start**. Take turns speaking one or two sentences each, 10 times in total. The color should follow the
+   talker within about a second. Count wrong colors.
+4. Test pauses: one person speaks, waits five seconds, then speaks again. The color should not change.
+5. Test the override: while one person talks, tap the other's button. The tap should win for that sentence.
+6. Quit and reopen the app. Both speakers should still be enrolled.
+
+### Stage 4: realistic conditions
+
+Repeat Stage 3 with three or four people, with similar voices (for example parent and adult child), with a TV or
+background chatter, and at the distance the iPad will sit on the table during the visit.
+
+## Tuning
+
+If colors switch to the wrong person, raise `minSimilarity` (default 0.35) or `minMargin` (default 0.05) in
+`SpeakerMatcher.Settings`. If colors are slow or stay unknown, lower them, or set `windowsToSwitch` to 1. These
+defaults are starting points chosen from typical speaker-embedding behavior and still need checking with real voices
+in Stage 3.

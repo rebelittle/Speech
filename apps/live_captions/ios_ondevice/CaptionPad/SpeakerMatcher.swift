@@ -1,0 +1,204 @@
+import Foundation
+
+/// Voice-matching rules for up to four enrolled speakers. Pure Swift with no model or audio dependencies, so the
+/// unit tests in `Tests/` can run with `swift test` on a Mac.
+nonisolated enum SpeakerMatcher {
+    /// Tunable limits. Similarities are cosine similarities between voice embeddings, from -1 to 1.
+    struct Settings: Equatable, Sendable {
+        /// The best enrolled voice must reach this similarity to count as a match.
+        var minSimilarity: Float = 0.35
+        /// The best voice must beat the second best by at least this much.
+        var minMargin: Float = 0.05
+        /// Consecutive windows that must agree before the active speaker changes.
+        var windowsToSwitch = 2
+        /// Consecutive unmatched speech windows before the active speaker becomes unknown.
+        var windowsToUnknown = 3
+        /// An enrollment phrase this far from the speaker's other phrases is treated as noise and dropped.
+        var minPhraseConsistency: Float = 0.30
+        /// Usable phrases needed to enroll a speaker.
+        var minUsablePhrases = 2
+    }
+
+    // MARK: Vectors
+
+    static func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Float {
+        guard a.count == b.count, !a.isEmpty else { return -1 }
+        var dot: Float = 0
+        var normA: Float = 0
+        var normB: Float = 0
+        for i in a.indices {
+            dot += a[i] * b[i]
+            normA += a[i] * a[i]
+            normB += b[i] * b[i]
+        }
+        guard normA > 0, normB > 0 else { return -1 }
+        return dot / (normA.squareRoot() * normB.squareRoot())
+    }
+
+    static func normalized(_ v: [Float]) -> [Float] {
+        let norm = v.reduce(0) { $0 + $1 * $1 }.squareRoot()
+        guard norm > 0 else { return v }
+        return v.map { $0 / norm }
+    }
+
+    /// The normalized mean of normalized embeddings.
+    static func centroid(_ embeddings: [[Float]]) -> [Float] {
+        guard let first = embeddings.first else { return [] }
+        var sum = [Float](repeating: 0, count: first.count)
+        for e in embeddings.map(normalized) where e.count == sum.count {
+            for i in sum.indices { sum[i] += e[i] }
+        }
+        return normalized(sum)
+    }
+
+    // MARK: Enrollment
+
+    enum EnrollmentProblem: Error, Equatable {
+        /// Fewer phrases than `minUsablePhrases` agree with each other.
+        case notEnoughConsistentPhrases(usable: Int)
+    }
+
+    /// Picks the phrases that sound like the same person and returns the speaker's voiceprint.
+    static func enrollmentCentroid(phraseEmbeddings: [[Float]], settings: Settings = .init()) throws -> [Float] {
+        guard phraseEmbeddings.count >= settings.minUsablePhrases else {
+            throw EnrollmentProblem.notEnoughConsistentPhrases(usable: phraseEmbeddings.count)
+        }
+        var kept = phraseEmbeddings
+        // Drop the phrase least like the others while any phrase falls below the consistency limit.
+        while kept.count > settings.minUsablePhrases - 1 {
+            let scores = kept.indices.map { i -> Float in
+                var others = kept
+                others.remove(at: i)
+                return cosineSimilarity(kept[i], centroid(others))
+            }
+            guard let worst = scores.indices.min(by: { scores[$0] < scores[$1] }),
+                scores[worst] < settings.minPhraseConsistency
+            else { break }
+            kept.remove(at: worst)
+        }
+        guard kept.count >= settings.minUsablePhrases else {
+            throw EnrollmentProblem.notEnoughConsistentPhrases(usable: kept.count)
+        }
+        return centroid(kept)
+    }
+
+    // MARK: Identification
+
+    struct Match: Equatable, Sendable {
+        let speaker: Int
+        let similarity: Float
+    }
+
+    /// The enrolled speaker whose voiceprint clearly matches `embedding`, or nil when no voice is a clear match.
+    static func bestMatch(
+        for embedding: [Float], voiceprints: [Int: [Float]], settings: Settings = .init()
+    ) -> Match? {
+        let ranked = voiceprints
+            .map { Match(speaker: $0.key, similarity: cosineSimilarity(embedding, $0.value)) }
+            .sorted { $0.similarity > $1.similarity }
+        guard let best = ranked.first, best.similarity >= settings.minSimilarity else { return nil }
+        if ranked.count > 1, best.similarity - ranked[1].similarity < settings.minMargin { return nil }
+        return best
+    }
+
+    /// Turns per-window results into speaker changes, ignoring one-off flickers.
+    struct LiveDecider: Sendable {
+        enum Window: Equatable {
+            /// Too little speech in the window to judge; keeps the current speaker.
+            case silence
+            /// Speech that clearly matches an enrolled speaker.
+            case matched(Int)
+            /// Speech that matches nobody clearly.
+            case unmatched
+        }
+
+        let settings: Settings
+        private(set) var active: Int?
+        private var candidate: Int?
+        private var candidateStart: Double = 0
+        private var candidateCount = 0
+        private var unmatchedCount = 0
+        private var unmatchedStart: Double = 0
+
+        init(settings: Settings = .init()) {
+            self.settings = settings
+        }
+
+        /// Feeds one window; `speechStart` is when speech in the window began. Returns the new active speaker and
+        /// the time it started talking when the active speaker changes, otherwise nil.
+        mutating func update(_ window: Window, speechStart: Double) -> (speaker: Int?, time: Double)? {
+            switch window {
+            case .silence:
+                return nil
+            case .unmatched:
+                candidate = nil
+                candidateCount = 0
+                if unmatchedCount == 0 { unmatchedStart = speechStart }
+                unmatchedCount += 1
+                guard active != nil, unmatchedCount >= settings.windowsToUnknown else { return nil }
+                active = nil
+                return (nil, unmatchedStart)
+            case .matched(let speaker):
+                unmatchedCount = 0
+                if speaker == active {
+                    candidate = nil
+                    candidateCount = 0
+                    return nil
+                }
+                if speaker == candidate {
+                    candidateCount += 1
+                } else {
+                    candidate = speaker
+                    candidateStart = speechStart
+                    candidateCount = 1
+                }
+                guard candidateCount >= settings.windowsToSwitch else { return nil }
+                active = speaker
+                candidate = nil
+                candidateCount = 0
+                return (speaker, candidateStart)
+            }
+        }
+
+        mutating func reset() {
+            self = LiveDecider(settings: settings)
+        }
+    }
+}
+
+/// Finds which parts of 16 kHz audio contain speech, using loudness. Pure Swift so it can be unit tested.
+nonisolated enum SpeechGate {
+    static let sampleRate = 16_000.0
+    /// 20 ms analysis frames.
+    static let frameLength = 320
+    /// Frames quieter than this (dB relative to full scale) count as silence.
+    static let thresholdDB: Float = -45
+
+    /// One flag per 20 ms frame: true when the frame is loud enough to be speech.
+    static func speechFrames(_ samples: [Float]) -> [Bool] {
+        stride(from: 0, to: samples.count - frameLength + 1, by: frameLength).map { start in
+            var sum: Float = 0
+            for s in samples[start..<start + frameLength] { sum += s * s }
+            let rms = (sum / Float(frameLength)).squareRoot()
+            return 20 * log10(max(rms, 1e-9)) > thresholdDB
+        }
+    }
+
+    static func speechSeconds(_ samples: [Float]) -> Double {
+        Double(speechFrames(samples).filter { $0 }.count * frameLength) / sampleRate
+    }
+
+    /// Only the speech frames, joined, so pauses do not dilute the voiceprint.
+    static func speechOnly(_ samples: [Float]) -> [Float] {
+        var out: [Float] = []
+        for (i, isSpeech) in speechFrames(samples).enumerated() where isSpeech {
+            out.append(contentsOf: samples[i * frameLength..<(i + 1) * frameLength])
+        }
+        return out
+    }
+
+    /// Seconds from the start of `samples` to the first speech frame, or nil when there is none.
+    static func firstSpeechOffset(_ samples: [Float]) -> Double? {
+        speechFrames(samples).firstIndex(of: true).map { Double($0 * frameLength) / sampleRate }
+    }
+}
