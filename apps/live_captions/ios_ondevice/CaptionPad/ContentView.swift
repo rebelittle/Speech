@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// The voice recognizer the app uses; swap in a real one when it is available.
+/// The voice recognizer that tells added people apart while captioning.
 @MainActor
 private func makeSpeakerRecognizer() -> any SpeakerRecognizing {
-    NoSpeakerRecognizer()
+    VoiceSpeakerRecognizer()
 }
 
 struct ContentView: View {

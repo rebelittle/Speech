@@ -175,8 +175,9 @@ final class OnDeviceCaptioner: ObservableObject {
         }
     }
 
+    /// A nil speaker means a voice that matches nobody added, shown as "Someone".
     private func voiceDetected(_ speaker: Int?, at time: Double) {
-        guard status == .listening, let speaker else { return }
+        guard status == .listening else { return }
         timeline.switchSpeaker(to: speaker, at: time)
         currentSpeaker = speaker
         detectedByVoice = true
