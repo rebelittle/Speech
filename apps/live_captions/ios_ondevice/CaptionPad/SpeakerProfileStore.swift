@@ -36,8 +36,11 @@ nonisolated struct SpeakerProfileStore: Sendable {
         try FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
         )
-        try JSONEncoder().encode(saved).write(
-            to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
-        )
+        #if os(iOS)
+            let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+            let options: Data.WritingOptions = [.atomic]
+        #endif
+        try JSONEncoder().encode(saved).write(to: fileURL, options: options)
     }
 }

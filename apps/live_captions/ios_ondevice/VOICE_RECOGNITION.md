@@ -12,14 +12,15 @@ runs on the iPad; no audio or voiceprint leaves the device.
   voiceprint; if they disagree, the app still saves a weak voiceprint instead of failing. Enrollment waits for the
   voice model if it is still downloading.
 - **Listening.** Every half second, the last two seconds of audio are compared with the voiceprints. Windows with
-  under 0.8 seconds of speech are skipped, so pauses keep the current person. The color changes only after the same
+  under 0.6 seconds of speech are skipped, so pauses keep the current person. The color changes only after the same
   person wins two windows in a row, so a cough or a single unclear word does not flip it. Speech that matches nobody
   for three windows in a row sets the speaker to unknown.
 - **Timing.** A switch is reported roughly one second after the new person starts and is dated back to when they
   started, so the sentence still lands in the right color.
-- **Learning from taps.** Tapping a speaker's button makes them the speaker at once, and the next few seconds of
-  their speech refine their voiceprint. Weak voiceprints learn faster, so a few taps during the first conversation
-  fix a poor enrollment.
+- **Learning while listening.** When a window matches the current person clearly, their voiceprint moves very
+  slightly toward how they sound today, but never far from their enrollment. This learning lasts until the app
+  closes. If the color is wrong, press and hold the right person and choose "<name> is talking now". That person
+  becomes the speaker at once, and the next few seconds of their speech improve their saved voiceprint.
 - **Saving.** Voiceprints are saved in the app's private storage and survive restarts. Removing a speaker deletes
   theirs.
 
@@ -55,11 +56,24 @@ before App Store release.
 In Terminal, from `apps/live_captions/ios_ondevice/`:
 
 ```bash
-swift test
+swift test --filter SpeakerMatcherTests
 ```
 
-All 20 tests in `SpeakerMatcherTests` should pass. They check matching, ambiguity rejection, the two-window switch
-rule, silence handling, enrollment that never dead-ends, learning from taps, and room-aware speech detection.
+All 24 tests should pass. They check matching, ambiguity rejection, the two-window switch rule, silence handling,
+enrollment that never dead-ends, learning with a drift limit, and room-aware speech detection.
+
+### Stage 1b: end-to-end test with synthetic voices (about 5 minutes)
+
+```bash
+CAPTIONPAD_E2E=1 swift test --filter VoiceEndToEndTests 2>&1 | tee e2e-results.txt
+```
+
+This runs the real recognizer and voice model on conversations made with macOS voices (`say`). It enrolls
+Samantha, Daniel, Karen and Fred from three phrases each, then plays 24 turns with pauses of 0.5 to 5 seconds and
+Moira as a stranger who is not enrolled. It repeats the run with background noise, and once more with two similar
+voices, Samantha and Tessa. Each run prints a table per turn, accuracy, switch delay, false switches during pauses,
+similarity statistics, and a sweep of settings ranked best first. The first run downloads the voice model.
+Synthetic voices differ more than real relatives do, so Stage 3 still matters.
 
 ### Stage 2: build in Xcode (5 minutes)
 
@@ -77,7 +91,8 @@ rule, silence handling, enrollment that never dead-ends, learning from taps, and
 3. Press **Start**. Take turns speaking one or two sentences each, 10 times in total. The color should follow the
    talker within about a second. Count wrong colors.
 4. Test pauses: one person speaks, waits five seconds, then speaks again. The color should not change.
-5. Test the override: while one person talks, tap the other's button. The tap should win for that sentence.
+5. Test the correction: while one person talks, press and hold the other person and choose "<name> is talking now".
+   Their color should show at once, and later turns by that person should be recognized more reliably.
 6. Quit and reopen the app. Both speakers should still be enrolled.
 
 ### Stage 4: realistic conditions
@@ -87,8 +102,8 @@ background chatter, and at the distance the iPad will sit on the table during th
 
 ## Tuning
 
-`VoiceSpeakerRecognizer.onScores` reports every enrolled speaker's similarity (from -1 to 1) about twice a second.
-Show it on screen while two people take turns: the talker's score should be clearly highest. If colors switch to
-the wrong person, raise `minSimilarity` (default 0.35) or `minMargin` (default 0.05) in `SpeakerMatcher.Settings`.
-If colors are slow or stay unknown, lower them, or set `windowsToSwitch` to 1. These defaults are starting points
-and still need checking with real voices in Stage 3.
+Start from the settings sweep in Stage 1b. On the iPad, `VoiceSpeakerRecognizer.onScores` reports every enrolled
+speaker's similarity (from -1 to 1) about twice a second. Show it on screen while two people take turns: the
+talker's score should be clearly highest. If colors switch to the wrong person, raise `minSimilarity` (default 0.35)
+or `minMargin` (default 0.05) in `SpeakerMatcher.Settings`. If colors are slow or stay unknown, lower them, or set
+`windowsToSwitch` to 1.

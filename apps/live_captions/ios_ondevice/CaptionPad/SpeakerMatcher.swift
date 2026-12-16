@@ -17,6 +17,14 @@ nonisolated enum SpeakerMatcher {
         var minPhraseConsistency: Float = 0.30
         /// Usable phrases needed to enroll a speaker.
         var minUsablePhrases = 2
+        /// A live window this similar to the active speaker, and `adaptMinMargin` ahead of everyone else, nudges
+        /// that speaker's voiceprint toward the live voice.
+        var adaptMinSimilarity: Float = 0.6
+        var adaptMinMargin: Float = 0.15
+        /// Share of each confident window in the nudge; small so one window barely moves the voiceprint.
+        var adaptWeight: Float = 0.03
+        /// A voiceprint never drifts below this similarity to the one made at enrollment.
+        var maxDriftSimilarity: Float = 0.85
     }
 
     // MARK: Vectors
@@ -113,12 +121,34 @@ nonisolated enum SpeakerMatcher {
     static func bestMatch(
         for embedding: [Float], voiceprints: [Int: [Float]], settings: Settings = .init()
     ) -> Match? {
-        let ranked = voiceprints
-            .map { Match(speaker: $0.key, similarity: cosineSimilarity(embedding, $0.value)) }
+        bestMatch(scores: voiceprints.mapValues { cosineSimilarity(embedding, $0) }, settings: settings)
+    }
+
+    /// The clear winner among per-speaker similarities, or nil when no voice is a clear match.
+    static func bestMatch(scores: [Int: Float], settings: Settings = .init()) -> Match? {
+        let ranked = scores.map { Match(speaker: $0.key, similarity: $0.value) }
             .sorted { $0.similarity > $1.similarity }
         guard let best = ranked.first, best.similarity >= settings.minSimilarity else { return nil }
         if ranked.count > 1, best.similarity - ranked[1].similarity < settings.minMargin { return nil }
         return best
+    }
+
+    /// How far the best similarity leads the second best; the best similarity itself when only one speaker exists.
+    static func margin(of match: Match, in scores: [Int: Float]) -> Float {
+        let others = scores.filter { $0.key != match.speaker }.values
+        return match.similarity - (others.max() ?? 0)
+    }
+
+    /// The voiceprint nudged toward a confidently matched live sample, or nil when the sample is not confident enough
+    /// or the nudge would drift too far from the enrollment voiceprint.
+    static func adapted(
+        _ voiceprint: [Float], anchor: [Float], toward sample: [Float], similarity: Float, margin: Float,
+        settings: Settings = .init()
+    ) -> [Float]? {
+        guard similarity >= settings.adaptMinSimilarity, margin >= settings.adaptMinMargin else { return nil }
+        let nudged = blend(voiceprint, toward: sample, weight: settings.adaptWeight)
+        guard cosineSimilarity(nudged, anchor) >= settings.maxDriftSimilarity else { return nil }
+        return nudged
     }
 
     /// Turns per-window results into speaker changes, ignoring one-off flickers.

@@ -5,7 +5,8 @@ import Foundation
 ///
 /// Each person enrolls by saying a few short phrases. While listening, every half second the last two seconds of
 /// audio are compared with the enrolled voiceprints, and `onSpeakerChange` fires once the same person wins twice in
-/// a row. A tap on a speaker (`confirmSpeaker`) teaches that person's voiceprint from what they say next.
+/// a row. Confident matches slowly adapt the voiceprint, never far from the enrolled one. `confirmSpeaker` (from
+/// "<name> is talking now") makes that person active at once and teaches their voiceprint from what they say next.
 nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked Sendable {
     /// Whether the voice model can be used yet.
     enum ModelState: Equatable, Sendable {
@@ -42,6 +43,8 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
     private var loadTask: Task<Void, Error>?
     private var stateHandler: (@Sendable (ModelState) -> Void)?
     private var voiceprints: [Int: [Float]]
+    /// Voiceprints as enrolled or taught by a person; passive learning never drifts far from these.
+    private var anchors: [Int: [Float]]
     private var weakSpeakers: Set<Int> = []
     private var pendingPhrases: [Int: [[Float]]] = [:]
     private var changeHandler: (@Sendable (_ speaker: Int?, _ time: Double) -> Void)?
@@ -64,6 +67,7 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
         self.store = store
         self.settings = settings
         self.voiceprints = store.load(modelID: embedder.modelID)
+        self.anchors = voiceprints
         self.decider = SpeakerMatcher.LiveDecider(settings: settings)
     }
 
@@ -160,6 +164,7 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
         }
         let snapshot = lock.withLock {
             voiceprints[speaker] = result.voiceprint
+            anchors[speaker] = result.voiceprint
             if result.isStrong { weakSpeakers.remove(speaker) } else { weakSpeakers.insert(speaker) }
             pendingPhrases[speaker] = nil
             return voiceprints
@@ -170,6 +175,7 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
     func removeSpeaker(_ speaker: Int) {
         let snapshot = lock.withLock {
             voiceprints[speaker] = nil
+            anchors[speaker] = nil
             weakSpeakers.remove(speaker)
             pendingPhrases[speaker] = nil
             if teaching?.speaker == speaker { teaching = nil }
@@ -231,19 +237,26 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
         handler?(newState)
     }
 
-    /// Runs on `queue`: scores one window, learns from it after a tap, and reports a settled speaker change.
+    /// Waits until every comparison queued so far has finished. For tests that feed audio faster than real time.
+    func waitUntilIdle() {
+        queue.sync {}
+    }
+
+    /// Runs on `queue`: scores one window, learns from it, and reports a settled speaker change.
     private func compare(_ window: [Float], start: Double, generation job: Int) {
         let prints = lock.withLock { voiceprints }
         let end = start + Double(window.count) / Self.sampleRate
         var embedding: [Float]?
         var scores: [Int: Float] = [:]
+        var match: SpeakerMatcher.Match?
         let result: SpeakerMatcher.LiveDecider.Window
         if SpeechGate.speechSeconds(window) < Self.minWindowSpeech {
             result = .silence
         } else if let found = try? embedder.embedding(for: SpeechGate.speechOnly(window)) {
             embedding = found
             scores = prints.mapValues { SpeakerMatcher.cosineSimilarity(found, $0) }
-            if let match = SpeakerMatcher.bestMatch(for: found, voiceprints: prints, settings: settings) {
+            match = SpeakerMatcher.bestMatch(scores: scores, settings: settings)
+            if let match {
                 result = .matched(match.speaker)
             } else {
                 result = .unmatched
@@ -270,13 +283,25 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
                     return
                 }
                 let weight: Float = weakSpeakers.contains(lesson.speaker) ? 0.3 : 0.1
-                voiceprints[lesson.speaker] = SpeakerMatcher.blend(current, toward: embedding, weight: weight)
+                let taught = SpeakerMatcher.blend(current, toward: embedding, weight: weight)
+                voiceprints[lesson.speaker] = taught
+                anchors[lesson.speaker] = taught
                 teaching = lesson.windowsLeft > 1 ? (lesson.speaker, lesson.since, lesson.windowsLeft - 1) : nil
                 learned = voiceprints
                 return
             }
             change = decider.update(result, speechStart: speechStart)
             onChange = changeHandler
+            // Confident windows from the settled speaker slowly follow how their voice sounds today.
+            if let match, let embedding, decider.active == match.speaker,
+                let current = voiceprints[match.speaker], let anchor = anchors[match.speaker],
+                let nudged = SpeakerMatcher.adapted(
+                    current, anchor: anchor, toward: embedding, similarity: match.similarity,
+                    margin: SpeakerMatcher.margin(of: match, in: scores), settings: settings
+                )
+            {
+                voiceprints[match.speaker] = nudged
+            }
         }
         if !scores.isEmpty { onScores?(scores, end) }
         if let change { onChange?(change.speaker, change.time) }

@@ -171,4 +171,43 @@ final class SpeakerMatcherTests: XCTestCase {
         XCTAssertEqual(quality.verdict, .tooQuiet)
         XCTAssertEqual(SpeechGate.quality(of: [], minSpeechSeconds: 1.0).verdict, .tooQuiet)
     }
+
+    // MARK: Passive learning
+
+    func testConfidentMatchNudgesVoiceprintSlightly() throws {
+        let nudged = try XCTUnwrap(
+            SpeakerMatcher.adapted(alice, anchor: alice, toward: aliceAgain, similarity: 0.8, margin: 0.4)
+        )
+        let before = SpeakerMatcher.cosineSimilarity(alice, aliceAgain)
+        XCTAssertGreaterThan(SpeakerMatcher.cosineSimilarity(nudged, aliceAgain), before)
+        XCTAssertGreaterThan(SpeakerMatcher.cosineSimilarity(nudged, alice), 0.99)
+    }
+
+    func testUnsureMatchDoesNotAdapt() {
+        XCTAssertNil(SpeakerMatcher.adapted(alice, anchor: alice, toward: aliceAgain, similarity: 0.5, margin: 0.4))
+        XCTAssertNil(SpeakerMatcher.adapted(alice, anchor: alice, toward: aliceAgain, similarity: 0.8, margin: 0.05))
+    }
+
+    func testAdaptationNeverDriftsFarFromEnrollment() {
+        var settings = SpeakerMatcher.Settings()
+        settings.adaptWeight = 0.1
+        // A voiceprint already at the drift limit cannot move further toward Bob.
+        var voiceprint = alice
+        var steps = 0
+        while let next = SpeakerMatcher.adapted(
+            voiceprint, anchor: alice, toward: bob, similarity: 0.9, margin: 0.5, settings: settings
+        ) {
+            voiceprint = next
+            steps += 1
+            XCTAssertLessThan(steps, 50)
+        }
+        XCTAssertGreaterThanOrEqual(SpeakerMatcher.cosineSimilarity(voiceprint, alice), settings.maxDriftSimilarity)
+    }
+
+    func testBestMatchFromScores() {
+        XCTAssertEqual(SpeakerMatcher.bestMatch(scores: [0: 0.7, 1: 0.2])?.speaker, 0)
+        XCTAssertNil(SpeakerMatcher.bestMatch(scores: [0: 0.5, 1: 0.48]))
+        let match = SpeakerMatcher.Match(speaker: 0, similarity: 0.7)
+        XCTAssertEqual(SpeakerMatcher.margin(of: match, in: [0: 0.7, 1: 0.2]), 0.5, accuracy: 1e-6)
+    }
 }
