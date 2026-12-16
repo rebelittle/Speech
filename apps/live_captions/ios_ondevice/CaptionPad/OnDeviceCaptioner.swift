@@ -1,0 +1,165 @@
+import AVFoundation
+import CoreMedia
+import Speech
+import UIKit
+
+/// Live captions using Apple's on-device speech recognition; audio never leaves the iPad.
+@MainActor
+final class OnDeviceCaptioner: ObservableObject {
+    enum Status: Equatable {
+        case preparing(String)
+        case ready
+        case listening
+        case failed(String)
+    }
+
+    @Published private(set) var status: Status = .preparing("Checking the speech model…")
+    @Published private(set) var conversation = Conversation()
+    /// Words still being recognized; they may change before they are added to the conversation.
+    @Published private(set) var liveText = ""
+    @Published private(set) var liveSpeaker = 0
+    /// The person marked as talking now; tap a speaker button to change it.
+    @Published var currentSpeaker = 0 {
+        didSet { timeline.switchSpeaker(to: currentSpeaker, at: microphone.secondsFed) }
+    }
+
+    private var timeline = SpeakerTimeline()
+    private let microphone = MicrophoneFeed()
+    private var analyzer: SpeechAnalyzer?
+    private var inputBuilder: AsyncStream<AnalyzerInput>.Continuation?
+    private var resultsTask: Task<Void, Never>?
+    private var locale: Locale?
+
+    /// Finds an English model for this iPad and downloads it if needed; needs internet the first time only.
+    func prepare() async {
+        let wanted = Locale.current.language.languageCode == .english ? Locale.current : Locale(identifier: "en-US")
+        let found: Locale?
+        if SpeechTranscriber.isAvailable {
+            found = await SpeechTranscriber.supportedLocale(equivalentTo: wanted)
+        } else {
+            found = await DictationTranscriber.supportedLocale(equivalentTo: wanted)
+        }
+        guard let locale = found else {
+            status = .failed("This iPad does not support on-device English speech recognition.")
+            return
+        }
+        self.locale = locale
+        do {
+            if let request = try await AssetInventory.assetInstallationRequest(supporting: makeModules(locale)) {
+                status = .preparing("Downloading the speech model. Keep Wi-Fi on…")
+                try await request.downloadAndInstall()
+            }
+            status = .ready
+        } catch {
+            status = .failed("Could not download the speech model: \(error.localizedDescription)")
+        }
+    }
+
+    func start() async {
+        guard let locale, status != .listening else { return }
+        guard await AVAudioApplication.requestRecordPermission() else {
+            status = .failed("Allow microphone access in Settings > Privacy & Security > Microphone.")
+            return
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.record, mode: .measurement)
+            try session.setActive(true)
+
+            let modules = makeModules(locale)
+            guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else {
+                throw CaptionError.noAudioFormat
+            }
+            let (inputSequence, builder) = AsyncStream<AnalyzerInput>.makeStream()
+            let analyzer = SpeechAnalyzer(modules: modules)
+            self.analyzer = analyzer
+            self.inputBuilder = builder
+            listen(to: modules)
+
+            timeline.reset(to: currentSpeaker)
+            liveText = ""
+            try await analyzer.start(inputSequence: inputSequence)
+            try microphone.start(format: format, into: builder)
+            UIApplication.shared.isIdleTimerDisabled = true
+            status = .listening
+        } catch {
+            await stop()
+            status = .failed("Could not start listening: \(error.localizedDescription)")
+        }
+    }
+
+    func stop() async {
+        microphone.stop()
+        inputBuilder?.finish()
+        inputBuilder = nil
+        try? await analyzer?.finalizeAndFinishThroughEndOfInput()
+        analyzer = nil
+        resultsTask = nil
+        if !liveText.isEmpty {
+            conversation.appendFinal(liveText, speaker: liveSpeaker)
+            liveText = ""
+        }
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        UIApplication.shared.isIdleTimerDisabled = false
+        if status == .listening { status = .ready }
+    }
+
+    func clearConversation() {
+        conversation.clear()
+        liveText = ""
+    }
+
+    /// Uses the newest speech model when this iPad supports it, otherwise the dictation model.
+    private func makeModules(_ locale: Locale) -> [any SpeechModule] {
+        if SpeechTranscriber.isAvailable {
+            return [
+                SpeechTranscriber(
+                    locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: []
+                )
+            ]
+        }
+        return [
+            DictationTranscriber(
+                locale: locale,
+                contentHints: [.farField],
+                transcriptionOptions: [],
+                reportingOptions: [.volatileResults],
+                attributeOptions: []
+            )
+        ]
+    }
+
+    private func listen(to modules: [any SpeechModule]) {
+        resultsTask = Task { [weak self] in
+            do {
+                if let transcriber = modules.first as? SpeechTranscriber {
+                    for try await result in transcriber.results {
+                        self?.handle(String(result.text.characters), isFinal: result.isFinal, start: result.range.start)
+                    }
+                } else if let transcriber = modules.first as? DictationTranscriber {
+                    for try await result in transcriber.results {
+                        self?.handle(String(result.text.characters), isFinal: result.isFinal, start: result.range.start)
+                    }
+                }
+            } catch {
+                self?.status = .failed("Speech recognition stopped: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func handle(_ text: String, isFinal: Bool, start: CMTime) {
+        let speaker = timeline.speaker(at: start.isNumeric ? start.seconds : 0)
+        if isFinal {
+            conversation.appendFinal(text, speaker: speaker)
+            liveText = ""
+        } else {
+            liveText = text
+            liveSpeaker = speaker
+        }
+    }
+
+    enum CaptionError: LocalizedError {
+        case noAudioFormat
+        var errorDescription: String? { "The speech model did not offer an audio format." }
+    }
+}
