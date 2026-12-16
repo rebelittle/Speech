@@ -217,10 +217,19 @@ nonisolated enum SpeechGate {
     }
 
     /// The loudness above which a frame counts as speech: background noise (the 10th-percentile frame) plus a margin.
+    /// When that finds almost no speech in audible audio, such as a clip that is speech from start to end, the
+    /// limit falls back to `tooQuietPeakDB`.
     static func threshold(levels: [Float]) -> Float {
         guard !levels.isEmpty else { return highestThresholdDB }
-        let noise = levels.sorted()[levels.count / 10]
-        return min(max(noise + marginAboveNoiseDB, lowestThresholdDB), highestThresholdDB)
+        let sorted = levels.sorted()
+        let noise = sorted[sorted.count / 10]
+        let adaptive = min(max(noise + marginAboveNoiseDB, lowestThresholdDB), highestThresholdDB)
+        let loudFrames = levels.filter { $0 > adaptive }.count
+        let voiceLevel = sorted[min(sorted.count - 1, sorted.count * 95 / 100)]
+        if loudFrames * 10 < levels.count, voiceLevel >= tooQuietPeakDB {
+            return min(adaptive, tooQuietPeakDB)
+        }
+        return adaptive
     }
 
     /// One flag per 20 ms frame: true when the frame is speech.
@@ -248,7 +257,7 @@ nonisolated enum SpeechGate {
         guard !samples.isEmpty else { return samples }
         let rms = (samples.reduce(0) { $0 + $1 * $1 } / Float(samples.count)).squareRoot()
         let peak = samples.reduce(0) { max($0, abs($1)) }
-        guard rms > 1e-6, peak > 0 else { return samples }
+        guard rms.isFinite, rms > 1e-6, peak.isFinite, peak > 0 else { return samples }
         let gain = min(0.1 / rms, 0.99 / peak)
         return samples.map { $0 * gain }
     }

@@ -58,7 +58,7 @@ In Terminal, from `apps/live_captions/ios_ondevice/`:
 swift test
 ```
 
-All 18 tests in `SpeakerMatcherTests` should pass. They check matching, ambiguity rejection, the two-window switch
+All 20 tests in `SpeakerMatcherTests` should pass. They check matching, ambiguity rejection, the two-window switch
 rule, silence handling, enrollment that never dead-ends, learning from taps, and room-aware speech detection.
 
 ### Stage 2: build in Xcode (5 minutes)

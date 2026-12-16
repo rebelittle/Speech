@@ -20,7 +20,13 @@ nonisolated final class FluidAudioEmbedder: SpeakerEmbedding, @unchecked Sendabl
         diarizer.initialize(models: models)
     }
 
+    /// Throws for clips under half a second or with invalid samples, and never returns a non-finite embedding.
     func embedding(for samples: [Float]) throws -> [Float] {
-        try diarizer.extractSpeakerEmbedding(from: samples)
+        guard samples.count >= 8_000, samples.allSatisfy(\.isFinite) else { throw DiarizerError.invalidAudioData }
+        let embedding = try diarizer.extractSpeakerEmbedding(from: samples)
+        guard !embedding.isEmpty, embedding.allSatisfy(\.isFinite) else {
+            throw DiarizerError.embeddingExtractionFailed
+        }
+        return embedding
     }
 }

@@ -156,4 +156,19 @@ final class SpeakerMatcherTests: XCTestCase {
         let rms = (quiet.reduce(0) { $0 + $1 * $1 } / Float(quiet.count)).squareRoot()
         XCTAssertEqual(rms, 0.1, accuracy: 0.005)
     }
+
+    func testSpeechFromTheFirstInstantStillCounts() {
+        // Speech with no silence before it, at about -49 dB: nothing to measure the room against.
+        XCTAssertEqual(SpeechGate.speechSeconds(tone(seconds: 2, amplitude: 0.005)), 2.0, accuracy: 0.03)
+    }
+
+    func testSilenceNeverGivesNaN() {
+        let silence = [Float](repeating: 0, count: 16_000)
+        XCTAssertTrue(SpeechGate.speechOnly(silence).isEmpty)
+        XCTAssertTrue(SpeechGate.normalizedLoudness([]).isEmpty)
+        let quality = SpeechGate.quality(of: silence, minSpeechSeconds: 1.0)
+        XCTAssertTrue(quality.voiceLevelDB.isFinite)
+        XCTAssertEqual(quality.verdict, .tooQuiet)
+        XCTAssertEqual(SpeechGate.quality(of: [], minSpeechSeconds: 1.0).verdict, .tooQuiet)
+    }
 }
