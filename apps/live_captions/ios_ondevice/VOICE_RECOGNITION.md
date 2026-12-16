@@ -5,15 +5,21 @@ runs on the iPad; no audio or voiceprint leaves the device.
 
 ## How it works
 
-- **Enrolling.** Each person says three short phrases (about 4 seconds each). Pauses are trimmed, each phrase becomes a
-  voice embedding, a phrase that does not sound like the others is dropped, and the rest are averaged into one
-  voiceprint. At least two clear phrases are needed; otherwise the app asks for one more.
+- **Enrolling.** Each person says a few short phrases. After each phrase the app says whether it was usable
+  ("too quiet" or "too short" means repeat it). Speech is found relative to the room's background noise, so a
+  quiet voice or a noisy room still works, and each phrase needs about 1 second of speech. Pauses are trimmed and
+  loudness is evened out, so the distance from the iPad matters less. Phrases that agree become a strong
+  voiceprint; if they disagree, the app still saves a weak voiceprint instead of failing. Enrollment waits for the
+  voice model if it is still downloading.
 - **Listening.** Every half second, the last two seconds of audio are compared with the voiceprints. Windows with
   under 0.8 seconds of speech are skipped, so pauses keep the current person. The color changes only after the same
   person wins two windows in a row, so a cough or a single unclear word does not flip it. Speech that matches nobody
   for three windows in a row sets the speaker to unknown.
 - **Timing.** A switch is reported roughly one second after the new person starts and is dated back to when they
-  started, so the sentence still lands in the right color. Tapping a speaker button still overrides it.
+  started, so the sentence still lands in the right color.
+- **Learning from taps.** Tapping a speaker's button makes them the speaker at once, and the next few seconds of
+  their speech refine their voiceprint. Weak voiceprints learn faster, so a few taps during the first conversation
+  fix a poor enrollment.
 - **Saving.** Voiceprints are saved in the app's private storage and survive restarts. Removing a speaker deletes
   theirs.
 
@@ -52,8 +58,8 @@ In Terminal, from `apps/live_captions/ios_ondevice/`:
 swift test
 ```
 
-All 10 tests in `SpeakerMatcherTests` should pass. They check matching, ambiguity rejection, the two-window switch
-rule, silence handling, enrollment outlier removal, and speech detection.
+All 18 tests in `SpeakerMatcherTests` should pass. They check matching, ambiguity rejection, the two-window switch
+rule, silence handling, enrollment that never dead-ends, learning from taps, and room-aware speech detection.
 
 ### Stage 2: build in Xcode (5 minutes)
 
@@ -81,7 +87,8 @@ background chatter, and at the distance the iPad will sit on the table during th
 
 ## Tuning
 
-If colors switch to the wrong person, raise `minSimilarity` (default 0.35) or `minMargin` (default 0.05) in
-`SpeakerMatcher.Settings`. If colors are slow or stay unknown, lower them, or set `windowsToSwitch` to 1. These
-defaults are starting points chosen from typical speaker-embedding behavior and still need checking with real voices
-in Stage 3.
+`VoiceSpeakerRecognizer.onScores` reports every enrolled speaker's similarity (from -1 to 1) about twice a second.
+Show it on screen while two people take turns: the talker's score should be clearly highest. If colors switch to
+the wrong person, raise `minSimilarity` (default 0.35) or `minMargin` (default 0.05) in `SpeakerMatcher.Settings`.
+If colors are slow or stay unknown, lower them, or set `windowsToSwitch` to 1. These defaults are starting points
+and still need checking with real voices in Stage 3.

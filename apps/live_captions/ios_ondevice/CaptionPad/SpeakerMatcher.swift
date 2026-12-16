@@ -51,6 +51,14 @@ nonisolated enum SpeakerMatcher {
         return normalized(sum)
     }
 
+    /// Moves a voiceprint toward a newly confirmed sample of the same voice; `weight` is the new sample's share.
+    static func blend(_ voiceprint: [Float], toward sample: [Float], weight: Float) -> [Float] {
+        guard voiceprint.count == sample.count else { return voiceprint }
+        let a = normalized(voiceprint)
+        let b = normalized(sample)
+        return normalized(a.indices.map { a[$0] * (1 - weight) + b[$0] * weight })
+    }
+
     // MARK: Enrollment
 
     enum EnrollmentProblem: Error, Equatable {
@@ -80,6 +88,18 @@ nonisolated enum SpeakerMatcher {
             throw EnrollmentProblem.notEnoughConsistentPhrases(usable: kept.count)
         }
         return centroid(kept)
+    }
+
+    /// A voiceprint from whatever phrases are usable, so enrollment never dead-ends. It is strong when enough
+    /// phrases agree, and weak (to be refined by taps during conversation) otherwise. Nil only with no phrases.
+    static func forgivingVoiceprint(
+        phraseEmbeddings: [[Float]], settings: Settings = .init()
+    ) -> (voiceprint: [Float], isStrong: Bool)? {
+        guard !phraseEmbeddings.isEmpty else { return nil }
+        if let strong = try? enrollmentCentroid(phraseEmbeddings: phraseEmbeddings, settings: settings) {
+            return (strong, true)
+        }
+        return (centroid(phraseEmbeddings), false)
     }
 
     // MARK: Identification
@@ -160,45 +180,106 @@ nonisolated enum SpeakerMatcher {
             }
         }
 
+        /// Makes `speaker` active without waiting for agreeing windows, for example after a tap.
+        mutating func force(_ speaker: Int?) {
+            self = LiveDecider(settings: settings)
+            active = speaker
+        }
+
         mutating func reset() {
             self = LiveDecider(settings: settings)
         }
     }
 }
 
-/// Finds which parts of 16 kHz audio contain speech, using loudness. Pure Swift so it can be unit tested.
+/// Finds which parts of 16 kHz audio contain speech. The loudness limit adapts to the room: a frame counts as speech
+/// when it is clearly louder than the background noise in the same clip. Pure Swift so it can be unit tested.
 nonisolated enum SpeechGate {
     static let sampleRate = 16_000.0
     /// 20 ms analysis frames.
     static let frameLength = 320
-    /// Frames quieter than this (dB relative to full scale) count as silence.
-    static let thresholdDB: Float = -45
+    /// Speech must be this many dB above the clip's background noise.
+    static let marginAboveNoiseDB: Float = 10
+    /// The speech limit never drops below this, so near-silence is never speech.
+    static let lowestThresholdDB: Float = -65
+    /// The speech limit never rises above this, so a clip that is all speech keeps its speech.
+    static let highestThresholdDB: Float = -40
+    /// A clip whose loudest frames are below this is too quiet to use.
+    static let tooQuietPeakDB: Float = -50
 
-    /// One flag per 20 ms frame: true when the frame is loud enough to be speech.
-    static func speechFrames(_ samples: [Float]) -> [Bool] {
+    /// Loudness of each 20 ms frame, in dB relative to full scale.
+    static func frameLevels(_ samples: [Float]) -> [Float] {
         stride(from: 0, to: samples.count - frameLength + 1, by: frameLength).map { start in
             var sum: Float = 0
             for s in samples[start..<start + frameLength] { sum += s * s }
-            let rms = (sum / Float(frameLength)).squareRoot()
-            return 20 * log10(max(rms, 1e-9)) > thresholdDB
+            return 20 * log10(max((sum / Float(frameLength)).squareRoot(), 1e-9))
         }
+    }
+
+    /// The loudness above which a frame counts as speech: background noise (the 10th-percentile frame) plus a margin.
+    static func threshold(levels: [Float]) -> Float {
+        guard !levels.isEmpty else { return highestThresholdDB }
+        let noise = levels.sorted()[levels.count / 10]
+        return min(max(noise + marginAboveNoiseDB, lowestThresholdDB), highestThresholdDB)
+    }
+
+    /// One flag per 20 ms frame: true when the frame is speech.
+    static func speechFrames(_ samples: [Float]) -> [Bool] {
+        let levels = frameLevels(samples)
+        let limit = threshold(levels: levels)
+        return levels.map { $0 > limit }
     }
 
     static func speechSeconds(_ samples: [Float]) -> Double {
         Double(speechFrames(samples).filter { $0 }.count * frameLength) / sampleRate
     }
 
-    /// Only the speech frames, joined, so pauses do not dilute the voiceprint.
+    /// Only the speech frames, joined and brought to a standard loudness, so pauses and mic distance matter less.
     static func speechOnly(_ samples: [Float]) -> [Float] {
         var out: [Float] = []
         for (i, isSpeech) in speechFrames(samples).enumerated() where isSpeech {
             out.append(contentsOf: samples[i * frameLength..<(i + 1) * frameLength])
         }
-        return out
+        return normalizedLoudness(out)
+    }
+
+    /// Scales audio to about -20 dB RMS, limited so peaks never clip.
+    static func normalizedLoudness(_ samples: [Float]) -> [Float] {
+        guard !samples.isEmpty else { return samples }
+        let rms = (samples.reduce(0) { $0 + $1 * $1 } / Float(samples.count)).squareRoot()
+        let peak = samples.reduce(0) { max($0, abs($1)) }
+        guard rms > 1e-6, peak > 0 else { return samples }
+        let gain = min(0.1 / rms, 0.99 / peak)
+        return samples.map { $0 * gain }
     }
 
     /// Seconds from the start of `samples` to the first speech frame, or nil when there is none.
     static func firstSpeechOffset(_ samples: [Float]) -> Double? {
         speechFrames(samples).firstIndex(of: true).map { Double($0 * frameLength) / sampleRate }
+    }
+
+    /// How usable one enrollment phrase is, for feedback right after it is recorded.
+    struct PhraseQuality: Equatable, Sendable {
+        enum Verdict: Equatable, Sendable {
+            case good
+            /// The voice was too quiet; move closer or speak up.
+            case tooQuiet
+            /// Too little speech; read the whole phrase.
+            case tooShort
+        }
+
+        let verdict: Verdict
+        let speechSeconds: Double
+        /// Loudness of the loudest 5% of frames, in dB relative to full scale.
+        let voiceLevelDB: Float
+    }
+
+    static func quality(of samples: [Float], minSpeechSeconds: Double) -> PhraseQuality {
+        let levels = frameLevels(samples).sorted()
+        let voiceLevel = levels.isEmpty ? -120 : levels[min(levels.count - 1, levels.count * 95 / 100)]
+        let speech = speechSeconds(samples)
+        let verdict: PhraseQuality.Verdict =
+            voiceLevel < tooQuietPeakDB ? .tooQuiet : speech < minSpeechSeconds ? .tooShort : .good
+        return PhraseQuality(verdict: verdict, speechSeconds: speech, voiceLevelDB: voiceLevel)
     }
 }

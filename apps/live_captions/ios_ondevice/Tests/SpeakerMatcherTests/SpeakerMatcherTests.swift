@@ -93,4 +93,65 @@ final class SpeakerMatcherTests: XCTestCase {
         XCTAssertNil(SpeechGate.firstSpeechOffset(silence))
         XCTAssertEqual(SpeechGate.speechOnly(clip).count, 16_000)
     }
+    // MARK: Forgiving enrollment and learning
+
+    func testForgivingVoiceprintNeverDeadEnds() throws {
+        let strong = try XCTUnwrap(SpeakerMatcher.forgivingVoiceprint(phraseEmbeddings: [alice, aliceAgain]))
+        XCTAssertTrue(strong.isStrong)
+        let weak = try XCTUnwrap(SpeakerMatcher.forgivingVoiceprint(phraseEmbeddings: [alice, bob, carol]))
+        XCTAssertFalse(weak.isStrong, "disagreeing phrases still give a voiceprint, marked weak")
+        let single = try XCTUnwrap(SpeakerMatcher.forgivingVoiceprint(phraseEmbeddings: [alice]))
+        XCTAssertFalse(single.isStrong)
+        XCTAssertEqual(SpeakerMatcher.cosineSimilarity(single.voiceprint, alice), 1, accuracy: 1e-6)
+        XCTAssertNil(SpeakerMatcher.forgivingVoiceprint(phraseEmbeddings: []))
+    }
+
+    func testBlendMovesVoiceprintTowardConfirmedSample() {
+        let blended = SpeakerMatcher.blend(alice, toward: bob, weight: 0.3)
+        XCTAssertGreaterThan(SpeakerMatcher.cosineSimilarity(blended, bob), 0.2, "was 0 before blending")
+        XCTAssertGreaterThan(SpeakerMatcher.cosineSimilarity(blended, alice), 0.8, "one sample nudges, not replaces")
+        XCTAssertEqual(blended.reduce(0) { $0 + $1 * $1 }, 1, accuracy: 1e-5)
+    }
+
+    func testDeciderForceMakesTappedSpeakerActive() {
+        var decider = SpeakerMatcher.LiveDecider()
+        decider.force(1)
+        XCTAssertEqual(decider.active, 1)
+        XCTAssertNil(decider.update(.matched(1), speechStart: 0))
+    }
+
+    // MARK: Room-aware speech detection
+
+    func tone(seconds: Double, amplitude: Float) -> [Float] {
+        (0..<Int(seconds * 16_000)).map { amplitude * Float(sin(Double($0) * 2 * .pi * 200 / 16_000)) }
+    }
+
+    func testQuietVoiceStillCountsAsSpeech() {
+        // About -53 dB: quieter than the old fixed -45 dB limit, but clearly above a silent room.
+        let clip = [Float](repeating: 0, count: 8_000) + tone(seconds: 1, amplitude: 0.003)
+        XCTAssertEqual(SpeechGate.speechSeconds(clip), 1.0, accuracy: 0.03)
+        XCTAssertEqual(SpeechGate.quality(of: clip, minSpeechSeconds: 1.0).verdict, .tooQuiet)
+    }
+
+    func testNoisyRoomNoiseIsNotSpeech() {
+        let hum = (0..<16_000).map { Float($0 % 2 == 0 ? 0.008 : -0.008) }
+        let clip = hum + tone(seconds: 1.5, amplitude: 0.1)
+        XCTAssertEqual(SpeechGate.speechSeconds(clip), 1.5, accuracy: 0.03)
+        XCTAssertEqual(SpeechGate.quality(of: clip, minSpeechSeconds: 1.0).verdict, .good)
+    }
+
+    func testClipThatIsAllSpeechKeepsItsSpeech() {
+        XCTAssertEqual(SpeechGate.speechSeconds(tone(seconds: 2, amplitude: 0.1)), 2.0, accuracy: 0.03)
+    }
+
+    func testShortPhraseIsTooShort() {
+        let clip = [Float](repeating: 0, count: 16_000) + tone(seconds: 0.5, amplitude: 0.1)
+        XCTAssertEqual(SpeechGate.quality(of: clip, minSpeechSeconds: 1.0).verdict, .tooShort)
+    }
+
+    func testSpeechIsBroughtToStandardLoudness() {
+        let quiet = SpeechGate.speechOnly(tone(seconds: 1, amplitude: 0.003))
+        let rms = (quiet.reduce(0) { $0 + $1 * $1 } / Float(quiet.count)).squareRoot()
+        XCTAssertEqual(rms, 0.1, accuracy: 0.005)
+    }
 }

@@ -5,8 +5,17 @@ import Foundation
 ///
 /// Each person enrolls by saying a few short phrases. While listening, every half second the last two seconds of
 /// audio are compared with the enrolled voiceprints, and `onSpeakerChange` fires once the same person wins twice in
-/// a row. Call `prepare()` once at launch; until it finishes, enrollment throws and live audio is ignored.
+/// a row. A tap on a speaker (`confirmSpeaker`) teaches that person's voiceprint from what they say next.
 nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked Sendable {
+    /// Whether the voice model can be used yet.
+    enum ModelState: Equatable, Sendable {
+        case notLoaded
+        /// Downloading (first launch, about 94 MB) or loading.
+        case loading
+        case ready
+        case failed(String)
+    }
+
     static let maxSpeakers = 4
     static let sampleRate = 16_000.0
     /// Audio compared at each step, in seconds.
@@ -14,9 +23,13 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
     /// Time between comparisons, in seconds.
     static let hopSeconds = 0.5
     /// Speech needed in a window before it is compared, in seconds.
-    static let minWindowSpeech = 0.8
+    static let minWindowSpeech = 0.6
     /// Speech needed in an enrollment phrase for it to count, in seconds.
-    static let minPhraseSpeech = 1.5
+    static let minPhraseSpeech = 1.0
+    /// Speech windows after a tap that are used to teach the tapped voice.
+    static let windowsTaughtPerTap = 3
+    /// Seconds after a tap during which speech still counts as the tapped person's.
+    static let teachingSeconds = 6.0
 
     private let embedder: FluidAudioEmbedder
     private let store: SpeakerProfileStore
@@ -25,15 +38,20 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
     private let lock = NSLock()
 
     // Guarded by `lock`.
-    private var isReady = false
+    private var state = ModelState.notLoaded
+    private var loadTask: Task<Void, Error>?
+    private var stateHandler: (@Sendable (ModelState) -> Void)?
     private var voiceprints: [Int: [Float]]
+    private var weakSpeakers: Set<Int> = []
     private var pendingPhrases: [Int: [[Float]]] = [:]
     private var changeHandler: (@Sendable (_ speaker: Int?, _ time: Double) -> Void)?
+    private var scoresHandler: (@Sendable (_ scores: [Int: Float], _ time: Double) -> Void)?
     private var recent: [Float] = []
     private var recentEndTime = 0.0
     private var samplesSinceCompare = 0
     private var isComparing = false
     private var decider: SpeakerMatcher.LiveDecider
+    private var teaching: (speaker: Int, since: Double, windowsLeft: Int)?
     /// Bumped on each reset so comparisons started before it are ignored.
     private var generation = 0
 
@@ -49,11 +67,34 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
         self.decider = SpeakerMatcher.LiveDecider(settings: settings)
     }
 
-    /// Downloads the voice model the first time (internet needed) and loads it. Safe to call more than once.
+    // MARK: Model state
+
+    var modelState: ModelState { lock.withLock { state } }
+
+    /// Fires from any thread whenever `modelState` changes.
+    var onModelStateChange: (@Sendable (ModelState) -> Void)? {
+        get { lock.withLock { stateHandler } }
+        set { lock.withLock { stateHandler = newValue } }
+    }
+
+    /// Downloads the voice model the first time (internet needed) and loads it. Calls made while a download is in
+    /// progress wait for it; a call after a failure tries again.
     func prepare() async throws {
-        if lock.withLock({ isReady }) { return }
-        try await embedder.prepare()
-        lock.withLock { isReady = true }
+        let task: Task<Void, Error> = lock.withLock {
+            if let loadTask { return loadTask }
+            let task = Task { [embedder] in try await embedder.prepare() }
+            loadTask = task
+            return task
+        }
+        setState(.loading, unlessAlready: .ready)
+        do {
+            try await task.value
+            setState(.ready)
+        } catch {
+            lock.withLock { loadTask = nil }
+            setState(.failed(error.localizedDescription))
+            throw error
+        }
     }
 
     // MARK: SpeakerRecognizing
@@ -62,9 +103,25 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
         lock.withLock { voiceprints.keys.sorted() }
     }
 
+    /// Enrolled speakers whose voiceprint came from phrases that did not fully agree. Taps improve them.
+    var weaklyEnrolledSpeakers: [Int] {
+        lock.withLock { weakSpeakers.sorted() }
+    }
+
     var onSpeakerChange: (@Sendable (_ speaker: Int?, _ time: Double) -> Void)? {
         get { lock.withLock { changeHandler } }
         set { lock.withLock { changeHandler = newValue } }
+    }
+
+    /// For tuning: fires after each compared window with every enrolled speaker's similarity (-1 to 1).
+    var onScores: (@Sendable (_ scores: [Int: Float], _ time: Double) -> Void)? {
+        get { lock.withLock { scoresHandler } }
+        set { lock.withLock { scoresHandler = newValue } }
+    }
+
+    /// Judges one recorded phrase right away, so the person can repeat it if it was too quiet or too short.
+    func phraseQuality(_ buffer: AVAudioPCMBuffer) throws -> SpeechGate.PhraseQuality {
+        SpeechGate.quality(of: try Self.samples(from: buffer), minSpeechSeconds: Self.minPhraseSpeech)
     }
 
     func addEnrollmentAudio(_ buffer: AVAudioPCMBuffer, speaker: Int) throws {
@@ -73,30 +130,37 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
         lock.withLock { pendingPhrases[speaker, default: []].append(samples) }
     }
 
+    /// Builds the voiceprint from the phrases added so far, waiting for the voice model if it is still loading.
+    /// Throws only when no phrase had enough clear speech; then the phrases stay so more can be added.
     func finishEnrollment(speaker: Int) async throws {
         try Self.checkSlot(speaker)
-        let (ready, phrases) = lock.withLock { (isReady, pendingPhrases[speaker] ?? []) }
-        guard ready else { throw VoiceRecognitionError.modelNotReady }
+        do {
+            try await prepare()
+        } catch {
+            throw VoiceRecognitionError.modelNotReady
+        }
+        let phrases = lock.withLock { pendingPhrases[speaker] ?? [] }
 
-        let voiceprint: [Float] = try await withCheckedThrowingContinuation { continuation in
+        let result: (voiceprint: [Float], isStrong: Bool) = try await withCheckedThrowingContinuation { continuation in
             queue.async { [embedder, settings] in
                 do {
-                    let clips = phrases.map(SpeechGate.speechOnly).filter {
-                        Double($0.count) / Self.sampleRate >= Self.minPhraseSpeech
-                    }
+                    let clips = phrases.filter { SpeechGate.speechSeconds($0) >= Self.minPhraseSpeech }
+                        .map(SpeechGate.speechOnly)
                     let embeddings = try clips.map { try embedder.embedding(for: $0) }
-                    let result = try SpeakerMatcher.enrollmentCentroid(phraseEmbeddings: embeddings, settings: settings)
+                    guard
+                        let result = SpeakerMatcher.forgivingVoiceprint(
+                            phraseEmbeddings: embeddings, settings: settings
+                        )
+                    else { throw VoiceRecognitionError.notEnoughClearSpeech }
                     continuation.resume(returning: result)
-                } catch is SpeakerMatcher.EnrollmentProblem {
-                    continuation.resume(throwing: VoiceRecognitionError.notEnoughClearSpeech)
                 } catch {
                     continuation.resume(throwing: error)
                 }
             }
         }
-        // Phrases stay pending after a failure so one more phrase can be added and enrollment retried.
         let snapshot = lock.withLock {
-            voiceprints[speaker] = voiceprint
+            voiceprints[speaker] = result.voiceprint
+            if result.isStrong { weakSpeakers.remove(speaker) } else { weakSpeakers.insert(speaker) }
             pendingPhrases[speaker] = nil
             return voiceprints
         }
@@ -106,10 +170,22 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
     func removeSpeaker(_ speaker: Int) {
         let snapshot = lock.withLock {
             voiceprints[speaker] = nil
+            weakSpeakers.remove(speaker)
             pendingPhrases[speaker] = nil
+            if teaching?.speaker == speaker { teaching = nil }
             return voiceprints
         }
         try? store.save(snapshot, modelID: embedder.modelID)
+    }
+
+    /// Call when someone taps a speaker during listening: that person becomes active now, and the next few
+    /// seconds of their speech refine their voiceprint.
+    func confirmSpeaker(_ speaker: Int, at time: Double) {
+        lock.withLock {
+            decider.force(speaker)
+            guard voiceprints[speaker] != nil else { return }
+            teaching = (speaker, time, Self.windowsTaughtPerTap)
+        }
     }
 
     func process(_ buffer: AVAudioPCMBuffer, time: Double) {
@@ -117,7 +193,7 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
         let windowLength = Int(Self.windowSeconds * Self.sampleRate)
 
         let job: (window: [Float], start: Double, generation: Int)? = lock.withLock {
-            guard isReady, !voiceprints.isEmpty else { return nil }
+            guard state == .ready, !voiceprints.isEmpty else { return nil }
             recent.append(contentsOf: samples)
             if recent.count > windowLength { recent.removeFirst(recent.count - windowLength) }
             recentEndTime = time + Double(samples.count) / Self.sampleRate
@@ -139,20 +215,35 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
             recentEndTime = 0
             samplesSinceCompare = 0
             decider.reset()
+            teaching = nil
             generation += 1
         }
     }
 
     // MARK: Private
 
-    /// Runs on `queue`: scores one window and reports a speaker change if it settles one.
+    private func setState(_ newState: ModelState, unlessAlready skip: ModelState? = nil) {
+        let handler: (@Sendable (ModelState) -> Void)? = lock.withLock {
+            guard state != newState, state != skip else { return nil }
+            state = newState
+            return stateHandler
+        }
+        handler?(newState)
+    }
+
+    /// Runs on `queue`: scores one window, learns from it after a tap, and reports a settled speaker change.
     private func compare(_ window: [Float], start: Double, generation job: Int) {
         let prints = lock.withLock { voiceprints }
+        let end = start + Double(window.count) / Self.sampleRate
+        var embedding: [Float]?
+        var scores: [Int: Float] = [:]
         let result: SpeakerMatcher.LiveDecider.Window
         if SpeechGate.speechSeconds(window) < Self.minWindowSpeech {
             result = .silence
-        } else if let embedding = try? embedder.embedding(for: SpeechGate.speechOnly(window)) {
-            if let match = SpeakerMatcher.bestMatch(for: embedding, voiceprints: prints, settings: settings) {
+        } else if let found = try? embedder.embedding(for: SpeechGate.speechOnly(window)) {
+            embedding = found
+            scores = prints.mapValues { SpeakerMatcher.cosineSimilarity(found, $0) }
+            if let match = SpeakerMatcher.bestMatch(for: found, voiceprints: prints, settings: settings) {
                 result = .matched(match.speaker)
             } else {
                 result = .unmatched
@@ -161,18 +252,35 @@ nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked S
             result = .silence
         }
         // A new voice usually starts about a second before the end of the first window it wins.
-        let end = start + Double(window.count) / Self.sampleRate
         let speechStart = max(start + (SpeechGate.firstSpeechOffset(window) ?? 0), end - 1.0)
 
         var change: (speaker: Int?, time: Double)?
-        var handler: (@Sendable (Int?, Double) -> Void)?
+        var onChange: (@Sendable (Int?, Double) -> Void)?
+        var onScores: (@Sendable ([Int: Float], Double) -> Void)?
+        var learned: [Int: [Float]]?
         lock.withLock {
             isComparing = false
             guard job == generation else { return }
+            onScores = scoresHandler
+            // A tap teaches only from speech that follows within a few seconds.
+            if let lesson = teaching, end > lesson.since + Self.teachingSeconds { teaching = nil }
+            if let lesson = teaching {
+                // Speech after a tap belongs to the tapped person; weak voiceprints learn faster.
+                guard let embedding, start >= lesson.since - 0.25, let current = voiceprints[lesson.speaker] else {
+                    return
+                }
+                let weight: Float = weakSpeakers.contains(lesson.speaker) ? 0.3 : 0.1
+                voiceprints[lesson.speaker] = SpeakerMatcher.blend(current, toward: embedding, weight: weight)
+                teaching = lesson.windowsLeft > 1 ? (lesson.speaker, lesson.since, lesson.windowsLeft - 1) : nil
+                learned = voiceprints
+                return
+            }
             change = decider.update(result, speechStart: speechStart)
-            handler = changeHandler
+            onChange = changeHandler
         }
-        if let change { handler?(change.speaker, change.time) }
+        if !scores.isEmpty { onScores?(scores, end) }
+        if let change { onChange?(change.speaker, change.time) }
+        if let learned { try? store.save(learned, modelID: embedder.modelID) }
     }
 
     private static func checkSlot(_ speaker: Int) throws {
@@ -198,7 +306,7 @@ nonisolated enum VoiceRecognitionError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .modelNotReady:
-            return "The voice model is still loading. Connect to Wi-Fi the first time and try again in a moment."
+            return "The voice model could not be downloaded. Connect to Wi-Fi and try again."
         case .speakerOutOfRange:
             return "Only four speakers can be added."
         case .unsupportedAudio:
