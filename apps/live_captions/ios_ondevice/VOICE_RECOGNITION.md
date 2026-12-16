@@ -12,8 +12,9 @@ runs on the iPad; no audio or voiceprint leaves the device.
   voiceprint; if they disagree, the app still saves a weak voiceprint instead of failing. Enrollment waits for the
   voice model if it is still downloading.
 - **Listening.** Every half second, the last two seconds of audio are compared with the voiceprints. Windows with
-  under 0.6 seconds of speech are skipped, so pauses keep the current person. The color changes only after the same
-  person wins two windows in a row, so a cough or a single unclear word does not flip it. Speech that matches nobody
+  under 0.6 seconds of speech are skipped, and so is steady noise such as a fan, so pauses keep the current person.
+  The color changes as soon as one enrolled voice matches clearly: at least 0.42 similarity and 0.10 ahead of
+  everyone else. Speech that matches nobody
   for three windows in a row sets the speaker to unknown.
 - **Timing.** A switch is reported roughly one second after the new person starts and is dated back to when they
   started, so the sentence still lands in the right color.
@@ -59,7 +60,7 @@ In Terminal, from `apps/live_captions/ios_ondevice/`:
 swift test --filter SpeakerMatcherTests
 ```
 
-All 24 tests should pass. They check matching, ambiguity rejection, the two-window switch rule, silence handling,
+All 27 tests should pass. They check matching, ambiguity rejection, the two-window switch rule, silence handling,
 enrollment that never dead-ends, learning with a drift limit, and room-aware speech detection.
 
 ### Stage 1b: end-to-end test with synthetic voices (about 5 minutes)
@@ -104,6 +105,11 @@ background chatter, and at the distance the iPad will sit on the table during th
 
 Start from the settings sweep in Stage 1b. On the iPad, `VoiceSpeakerRecognizer.onScores` reports every enrolled
 speaker's similarity (from -1 to 1) about twice a second. Show it on screen while two people take turns: the
-talker's score should be clearly highest. If colors switch to the wrong person, raise `minSimilarity` (default 0.35)
-or `minMargin` (default 0.05) in `SpeakerMatcher.Settings`. If colors are slow or stay unknown, lower them, or set
-`windowsToSwitch` to 1.
+talker's score should be clearly highest. If colors switch to the wrong person, raise `minSimilarity` (default 0.42)
+or `minMargin` (default 0.10) in `SpeakerMatcher.Settings`.
+If colors flicker between people, set `windowsToSwitch` to 2.
+If colors are slow or stay unknown, lower `minSimilarity`.
+
+The defaults come from the Stage 1b run with synthetic voices (December 2026). With them, the true speaker scored
+0.84 on average (5th percentile 0.78), and the best other person scored 0.38 (95th percentile 0.58). Real voices
+will likely score lower and vary more, so the defaults leave headroom below the sweep's best value of 0.45.

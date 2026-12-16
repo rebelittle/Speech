@@ -4,8 +4,8 @@ import Foundation
 /// Recognizes up to four enrolled people by voice, entirely on the iPad.
 ///
 /// Each person enrolls by saying a few short phrases. While listening, every half second the last two seconds of
-/// audio are compared with the enrolled voiceprints, and `onSpeakerChange` fires once the same person wins twice in
-/// a row. Confident matches slowly adapt the voiceprint, never far from the enrolled one. `confirmSpeaker` (from
+/// audio are compared with the enrolled voiceprints, and `onSpeakerChange` fires when another enrolled person
+/// clearly matches. Confident matches slowly adapt the voiceprint, never far from the enrolled one. `confirmSpeaker` (from
 /// "<name> is talking now") makes that person active at once and teaches their voiceprint from what they say next.
 nonisolated final class VoiceSpeakerRecognizer: SpeakerRecognizing, @unchecked Sendable {
     /// Whether the voice model can be used yet.

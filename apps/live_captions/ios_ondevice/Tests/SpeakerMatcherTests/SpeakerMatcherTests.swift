@@ -40,8 +40,22 @@ final class SpeakerMatcherTests: XCTestCase {
         XCTAssertNil(SpeakerMatcher.bestMatch(for: alice, voiceprints: [:]))
     }
 
-    func testDeciderSwitchesOnlyAfterTwoAgreeingWindows() {
+    /// Settings that wait for two agreeing windows, to test the flicker protection.
+    var twoWindows: SpeakerMatcher.Settings {
+        var settings = SpeakerMatcher.Settings()
+        settings.windowsToSwitch = 2
+        return settings
+    }
+
+    func testDefaultDeciderSwitchesOnFirstClearWindow() {
         var decider = SpeakerMatcher.LiveDecider()
+        XCTAssertEqual(decider.update(.matched(1), speechStart: 3.0)?.speaker, 1)
+        XCTAssertNil(decider.update(.silence, speechStart: 4.0))
+        XCTAssertEqual(decider.active, 1)
+    }
+
+    func testDeciderSwitchesOnlyAfterTwoAgreeingWindows() {
+        var decider = SpeakerMatcher.LiveDecider(settings: twoWindows)
         XCTAssertNil(decider.update(.matched(1), speechStart: 3.0))
         let change = decider.update(.matched(1), speechStart: 3.5)
         XCTAssertEqual(change?.speaker, 1)
@@ -50,7 +64,7 @@ final class SpeakerMatcherTests: XCTestCase {
     }
 
     func testDeciderIgnoresOneWindowFlicker() {
-        var decider = SpeakerMatcher.LiveDecider()
+        var decider = SpeakerMatcher.LiveDecider(settings: twoWindows)
         _ = decider.update(.matched(0), speechStart: 0)
         _ = decider.update(.matched(0), speechStart: 0.5)
         XCTAssertNil(decider.update(.matched(2), speechStart: 1.0))
@@ -60,7 +74,7 @@ final class SpeakerMatcherTests: XCTestCase {
     }
 
     func testDeciderKeepsSpeakerThroughSilenceAndGoesUnknownAfterUnmatchedSpeech() {
-        var decider = SpeakerMatcher.LiveDecider()
+        var decider = SpeakerMatcher.LiveDecider(settings: twoWindows)
         _ = decider.update(.matched(0), speechStart: 0)
         _ = decider.update(.matched(0), speechStart: 0.5)
         for t in [1.0, 1.5, 2.0] { XCTAssertNil(decider.update(.silence, speechStart: t)) }
@@ -73,7 +87,7 @@ final class SpeakerMatcherTests: XCTestCase {
     }
 
     func testDeciderResetForgetsActiveSpeaker() {
-        var decider = SpeakerMatcher.LiveDecider()
+        var decider = SpeakerMatcher.LiveDecider(settings: twoWindows)
         _ = decider.update(.matched(0), speechStart: 0)
         _ = decider.update(.matched(0), speechStart: 0.5)
         decider.reset()
@@ -126,6 +140,14 @@ final class SpeakerMatcherTests: XCTestCase {
         (0..<Int(seconds * 16_000)).map { amplitude * Float(sin(Double($0) * 2 * .pi * 200 / 16_000)) }
     }
 
+    /// A tone that rises and falls four times a second, like syllables.
+    func speechLike(seconds: Double, amplitude: Float) -> [Float] {
+        (0..<Int(seconds * 16_000)).map {
+            let t = Double($0) / 16_000
+            return amplitude * Float((0.55 + 0.45 * sin(2 * .pi * 4 * t)) * sin(2 * .pi * 200 * t))
+        }
+    }
+
     func testQuietVoiceStillCountsAsSpeech() {
         // About -53 dB: quieter than the old fixed -45 dB limit, but clearly above a silent room.
         let clip = [Float](repeating: 0, count: 8_000) + tone(seconds: 1, amplitude: 0.003)
@@ -141,7 +163,21 @@ final class SpeakerMatcherTests: XCTestCase {
     }
 
     func testClipThatIsAllSpeechKeepsItsSpeech() {
-        XCTAssertEqual(SpeechGate.speechSeconds(tone(seconds: 2, amplitude: 0.1)), 2.0, accuracy: 0.03)
+        XCTAssertGreaterThan(SpeechGate.speechSeconds(speechLike(seconds: 2, amplitude: 0.1)), 1.5)
+    }
+
+    func testSteadyRoomNoiseIsNeverSpeech() {
+        var rng = SystemRandomNumberGenerator()
+        let fan = (0..<32_000).map { _ in Float.random(in: -0.01...0.01, using: &rng) }
+        XCTAssertEqual(SpeechGate.speechSeconds(fan), 0)
+        let loudHum = (0..<32_000).map { Float($0 % 2 == 0 ? 0.05 : -0.05) }
+        XCTAssertEqual(SpeechGate.speechSeconds(loudHum), 0)
+    }
+
+    func testSpeechOverRoomNoiseStillCounts() {
+        var rng = SystemRandomNumberGenerator()
+        let clip = speechLike(seconds: 2, amplitude: 0.1).map { $0 + Float.random(in: -0.01...0.01, using: &rng) }
+        XCTAssertGreaterThan(SpeechGate.speechSeconds(clip), 1.5)
     }
 
     func testShortPhraseIsTooShort() {
@@ -159,7 +195,7 @@ final class SpeakerMatcherTests: XCTestCase {
 
     func testSpeechFromTheFirstInstantStillCounts() {
         // Speech with no silence before it, at about -49 dB: nothing to measure the room against.
-        XCTAssertEqual(SpeechGate.speechSeconds(tone(seconds: 2, amplitude: 0.005)), 2.0, accuracy: 0.03)
+        XCTAssertGreaterThan(SpeechGate.speechSeconds(speechLike(seconds: 2, amplitude: 0.005)), 1.0)
     }
 
     func testSilenceNeverGivesNaN() {

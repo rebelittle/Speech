@@ -6,11 +6,11 @@ nonisolated enum SpeakerMatcher {
     /// Tunable limits. Similarities are cosine similarities between voice embeddings, from -1 to 1.
     struct Settings: Equatable, Sendable {
         /// The best enrolled voice must reach this similarity to count as a match.
-        var minSimilarity: Float = 0.35
+        var minSimilarity: Float = 0.42
         /// The best voice must beat the second best by at least this much.
-        var minMargin: Float = 0.05
+        var minMargin: Float = 0.10
         /// Consecutive windows that must agree before the active speaker changes.
-        var windowsToSwitch = 2
+        var windowsToSwitch = 1
         /// Consecutive unmatched speech windows before the active speaker becomes unknown.
         var windowsToUnknown = 3
         /// An enrollment phrase this far from the speaker's other phrases is treated as noise and dropped.
@@ -236,6 +236,8 @@ nonisolated enum SpeechGate {
     static let highestThresholdDB: Float = -40
     /// A clip whose loudest frames are below this is too quiet to use.
     static let tooQuietPeakDB: Float = -50
+    /// Audio whose loud frames (90th percentile) are less than this above its quiet frames (10th) is steady noise.
+    static let minSpeechSpreadDB: Float = 6
 
     /// Loudness of each 20 ms frame, in dB relative to full scale.
     static func frameLevels(_ samples: [Float]) -> [Float] {
@@ -248,11 +250,14 @@ nonisolated enum SpeechGate {
 
     /// The loudness above which a frame counts as speech: background noise (the 10th-percentile frame) plus a margin.
     /// When that finds almost no speech in audible audio, such as a clip that is speech from start to end, the
-    /// limit falls back to `tooQuietPeakDB`.
+    /// limit falls back to `tooQuietPeakDB`. Audio with an almost steady level, such as fan or room noise, has no
+    /// speech at all, because speech always rises and falls with syllables and words.
     static func threshold(levels: [Float]) -> Float {
         guard !levels.isEmpty else { return highestThresholdDB }
         let sorted = levels.sorted()
         let noise = sorted[sorted.count / 10]
+        let spread = sorted[min(sorted.count - 1, sorted.count * 90 / 100)] - noise
+        guard spread >= minSpeechSpreadDB else { return .infinity }
         let adaptive = min(max(noise + marginAboveNoiseDB, lowestThresholdDB), highestThresholdDB)
         let loudFrames = levels.filter { $0 > adaptive }.count
         let voiceLevel = sorted[min(sorted.count - 1, sorted.count * 95 / 100)]

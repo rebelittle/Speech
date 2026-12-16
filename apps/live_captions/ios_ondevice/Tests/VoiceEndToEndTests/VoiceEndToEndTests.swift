@@ -194,7 +194,7 @@ final class VoiceEndToEndTests: XCTestCase {
             }
         }
         let ranked = results.sorted { $0.metrics.score > $1.metrics.score }
-        var text = "Settings sweep (replayed; best first; current default is 0.35 / 0.05 / 2):\n"
+        var text = "Settings sweep (replayed; best first; current default is 0.42 / 0.10 / 1):\n"
         text += "  minSim margin windows | color@mid  color@start+0.5  stranger-ok  gap-false  median-delay\n"
         for entry in ranked.prefix(8) {
             let m = entry.metrics
