@@ -150,7 +150,9 @@ final class SpeakerMatcherTests: XCTestCase {
     }
 
     func testSpeechIsBroughtToStandardLoudness() {
-        let quiet = SpeechGate.speechOnly(tone(seconds: 1, amplitude: 0.003))
+        // Silence first, as in a real phrase, so the gate can tell the quiet voice from the room.
+        let clip = [Float](repeating: 0, count: 8_000) + tone(seconds: 1, amplitude: 0.003)
+        let quiet = SpeechGate.speechOnly(clip)
         let rms = (quiet.reduce(0) { $0 + $1 * $1 } / Float(quiet.count)).squareRoot()
         XCTAssertEqual(rms, 0.1, accuracy: 0.005)
     }
