@@ -15,18 +15,18 @@ detection, use the GPU server version in `apps/live_captions/` instead.
 
 ## Install on your iPad
 
-1. In Xcode, choose **File > New > Project > iOS App**. Name it `CaptionPad`, set Interface to SwiftUI, and set the
-   minimum deployment target to iOS 26.
-2. Delete the template's `ContentView.swift` and app file, then drag every `.swift` file from `CaptionPad/` into the
-   project.
-3. Under the target's **Info** tab, add the two keys from `CaptionPad/Info-additions.plist` (microphone and speech
-   recognition descriptions).
-4. Under **Signing & Capabilities**, choose your team.
-5. Connect the iPad by cable, turn on Developer Mode on the iPad (**Settings > Privacy & Security > Developer Mode**),
-   pick the iPad as the run destination, and press Run.
-6. Open the app once on Wi-Fi and wait for "Ready. Tap Start." so the speech model is downloaded before the visit.
+1. Open `CaptionPad.xcodeproj` in Xcode (double-click it in Finder, or `open CaptionPad.xcodeproj`).
+2. Click the blue **CaptionPad** project at the top of the left sidebar, select the **CaptionPad** target, open
+   **Signing & Capabilities**, and choose your team. If Xcode says the bundle ID is taken, change
+   `com.rebelittle.CaptionPad` to something unique.
+3. Connect the iPad by cable, tap **Trust** on the iPad, and turn on Developer Mode
+   (**Settings > Privacy & Security > Developer Mode**, then restart the iPad).
+4. Pick the iPad as the run destination at the top of the Xcode window and press Run. The first time, the iPad may
+   ask you to trust the developer under **Settings > General > VPN & Device Management**.
+5. Open the app once on Wi-Fi and wait for "Ready. Tap Start." so the speech model is downloaded before the visit.
 
-If Xcode reports Swift concurrency errors, set **Build Settings > Swift Language Version** to Swift 5 and build again.
+The microphone and speech recognition descriptions are already set in the project's build settings
+(`Info-additions.plist` is kept only for reference).
 
 ## Using it
 
