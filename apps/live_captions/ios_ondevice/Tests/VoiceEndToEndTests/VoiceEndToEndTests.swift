@@ -284,12 +284,23 @@ private final class Synthesizer {
         let key = voice + "|" + text
         if let cached = cache[key] { return cached }
         let url = directory.appendingPathComponent("\(UUID().uuidString).aiff")
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-        process.arguments = ["-v", voice, "-o", url.path, text]
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw E2EError.sayFailed(voice) }
+        // macOS `say` occasionally hangs forever; give each attempt a time limit and try again.
+        var finished = false
+        for _ in 0..<3 where !finished {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+            process.arguments = ["-v", voice, "-o", url.path, text]
+            try process.run()
+            let deadline = Date().addingTimeInterval(30)
+            while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+            if process.isRunning {
+                process.terminate()
+                process.waitUntilExit()
+                continue
+            }
+            finished = process.terminationStatus == 0
+        }
+        guard finished else { throw E2EError.sayFailed(voice) }
         let samples = try Self.load16kMono(url)
         cache[key] = samples
         return samples
