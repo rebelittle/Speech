@@ -1,0 +1,4 @@
+/.build/
+/.swiftpm/
+/Package.resolved
+/e2e-results.txt
